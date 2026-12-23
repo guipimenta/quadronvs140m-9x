@@ -1,0 +1,13 @@
+  32 surfaces linear 51.7 hybrid 47.9 ns/point
+ 100 surfaces linear 98.7 hybrid 83.8 ns/point
+ 127 surfaces linear 116.2 hybrid 97.1 ns/point
+ 128 surfaces linear 117.0 hybrid 97.4 ns/point
+ 129 surfaces linear 118.1 hybrid 74.5 ns/point
+ 256 surfaces linear 203.2 hybrid 81.5 ns/point
+ 511 surfaces linear 407.4 hybrid 85.7 ns/point
+1024 surfaces linear 897.2 hybrid 98.3 ns/point
+2000 surfaces linear 1905.2 hybrid 112.2 ns/point
+4096 surfaces linear 3949.0 hybrid 132.0 ns/point
+PASS: 280000 seeded ranges plus boundaries and point checks
+
+exit code 0

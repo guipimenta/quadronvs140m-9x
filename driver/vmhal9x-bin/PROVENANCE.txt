@@ -51,8 +51,12 @@ config.mk with the patches from this folder, applied in this order:
   vmhal3d-depthrange.patch (vmhal3d) D3D depth 0..w mapped to GL -w..w (z' = 2z - w, DX7+
                            contexts) and the z bias sign negated (GTA 3: characters over the
                            subtitles, car textures; tests: ../vmdisp9x-nv/tools/zorder*.c)
+  vmhal3d-texenv.patch     (vmhal3d, 3128) cache the fixed-function GL combiner per
+                           context and texture unit. Includes the texture-active flag,
+                           both operations, all six inputs and the texture factor.
+                           Do not skip sampler, coordinate or upload processing.
 The four after flatshade are Dungeon Keeper 2 (800x600 black world, menu text tiles; T61,
-GPU and llvmpipe); the last six are GTA 3 (2026-11-17/19, 2026-12-23; nop8 and destroyfree change vmhal9x.dll only).
+GPU and llvmpipe); the next six are GTA 3 (2026-11-17/19, 2026-12-23; nop8 and destroyfree change vmhal9x.dll only).
 Rebuild: git archive the commit into an empty folder, copy config.mk and the
 fixlink/nocrt/regex submodule folders (and fixlink.bin) from the checkout, strip the
 CRs of the thirteen patched files (ddraw.c mesa3d.h mesa3d.c mesa3d_buffer.c d3dhal.c
@@ -60,6 +64,11 @@ mesa3d_draw6.c vmhal9x.h blt32.c d3d.c vmhal3d.def mesa3d_draw.c mesa3d_api.h me
 patches with patch -p1 (from the "--- a/" line on), make vmhal3d.dll vmhal9x.dll.
 The same steps without the patches rebuild the shipped 3118 DLLs byte for byte
 except the PE timestamp/checksum.
+
+Build 3128 changes only vmhal3d.dll here. tools/remote/build_phase1.sh builds
+both variants from a clean archive and creates separate profiling builds.
+Only tex/vmhal3d.dll belongs in the release. The prof* variants write benchmark
+records and are for tests only. See analysis/t61-remote/gta3/phase1/README.md.
 
 Direct3D additionally needs mesa3d.dll from https://github.com/JHRobotics/mesa9x
 (built here, ../mesa9x-bin).

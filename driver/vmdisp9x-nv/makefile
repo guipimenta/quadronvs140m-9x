@@ -185,8 +185,8 @@ pci.obj : vmware/pci.c .autodepend
 vxd_fbhda.obj : vxd_fbhda.c .autodepend
 	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) $<
 
-vxd_fbhda_dd.obj : vxd_fbhda_dd.c .autodepend
-	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) $<
+vxd_fbhda_dd.obj : vxd_fbhda_dd.c surf_lookup.h .autodepend
+	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) vxd_fbhda_dd.c
 
 vxd_lib.obj : vxd_lib.c .autodepend
 	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) $<
@@ -261,8 +261,8 @@ vxd_terror.obj : vxd_terror.c .autodepend
 	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) $<
 
 # NVIDIA G86 variant objects (Milestone 2: hardware detection)
-vxd_nv.obj : vxd_nv.c .autodepend
-	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) $<
+vxd_nv.obj : vxd_nv.c vxd_nv.h .autodepend
+	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) vxd_nv.c
 
 vxd_main_nv.obj : vxd_main_nv.c .autodepend
 	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) $<
@@ -279,11 +279,11 @@ vxd_mouse_nv.obj : vxd_mouse.c .autodepend
 vxd_vdd_nv.obj : vxd_vdd_nv.c .autodepend
 	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) -DNV_DETECT -fo=$@ vxd_vdd_nv.c
 
-nv50_evo.obj : nv50_evo.c .autodepend
-	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) $<
+nv50_evo.obj : nv50_evo.c vxd_nv.h .autodepend
+	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) nv50_evo.c
 
-nv50_gpu.obj : nv50_gpu.c .autodepend
-	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) $<
+nv50_gpu.obj : nv50_gpu.c vxd_nv.h .autodepend
+	$(CC32) $(CFLAGS32) $(INCS) $(FLAGS) nv50_gpu.c
 
 # Resources
 boxvmini.res : res/boxvmini.rc res/colortab.bin res/config.bin res/fonts.bin res/fonts120.bin .autodepend

@@ -1,0 +1,72 @@
+vmhal3d (JHRobotics/vmhal9x 8bc480e) after the build 3127 patches.
+Cache only the texture combiner, per GL context and unit. A new binding still
+takes the full surface, upload, sampler, matrix and alpha-test paths. When
+adding GL_TEXTURE_ENV writers, invalidate texenv_valid on the affected unit.
+
+--- a/mesa3d.h
++++ b/mesa3d.h
+@@ -272,9 +272,21 @@
+ 	MESA_VDT_USHORT4,
+ } mesa_vertex_data_t;
+ 
++/* GL_TEXTURE_ENV belongs to the GL context and texture unit. This is
++ * applied GL state, deliberately outside the D3D state block records. */
++struct mesa_texenv_key
++{
++	BOOL active;
++	DWORD color_op, color_arg1, color_arg2, color_arg3;
++	DWORD alpha_op, alpha_arg1, alpha_arg2, alpha_arg3;
++	GLfloat factor[4];
++};
++
+ typedef struct mesa3d_ctx
+ {
+ 	LONG thread_lock;
++	struct mesa_texenv_key texenv[MESA_TMU_MAX];
++	BOOL texenv_valid[MESA_TMU_MAX];
+ 	//mesa3d_texture_t *tex[MESA3D_MAX_TEXS];
+ 	//hashtable_t *ht_dxid_local; JH: no, all surfaces are global
+ 	hashtable_t *ht_tex;
+--- a/mesa3d.c
++++ b/mesa3d.c
+@@ -952,6 +952,7 @@
+ 		}
+ 		
+ 		GL_CHECK(entry->proc.pglTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE));
++		ctx->texenv_valid[i] = FALSE;
+ 		
+ 		ctx->state.tmu[i].reload = TRUE;
+ 		ctx->state.tmu[i].update = TRUE;
+@@ -2997,6 +2998,20 @@
+ 		//GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_2D, 0));
+ 	}
+ 	
++	/* Texture bindings can change without changing the unit's combiner.
++	 * The active flag matters even for the same arguments (D3DTA2GL).
++	 * Never skip texture uploads, sampler parameters, matrices or alpha test. */
++	const GLfloat *f = ctx->state.tfactor;
++	struct mesa_texenv_key key = {
++		ts->active,
++		ts->color_op, ts->color_arg1, ts->color_arg2, ts->color_arg3,
++		ts->alpha_op, ts->alpha_arg1, ts->alpha_arg2, ts->alpha_arg3,
++		{ f[0], f[1], f[2], f[3] }
++	};
++
++	if(ctx->texenv_valid[tmu] && !memcmp(&ctx->texenv[tmu], &key, sizeof(key)))
++		goto texture_addressing;
++
+ 	/*
+ 	 * Texture blend
+ 	 */
+@@ -3813,6 +3828,11 @@
+ 		debug_dxcolorarg_str(ts->alpha_arg1),
+ 		debug_dxcolorarg_str(ts->alpha_arg2),
+ 		debug_dxcolorarg_str(ts->alpha_arg3));
++
++	ctx->texenv[tmu] = key;
++	ctx->texenv_valid[tmu] = TRUE;
++
++texture_addressing:
+ 	/*
+ 	 * Texture addressing
+ 	 */

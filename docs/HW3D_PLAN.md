@@ -1502,6 +1502,17 @@ C:\nvkick.txt, C:\nvclk.txt.
     passes 8 of 8 on the T61; under Wine 3 of its cases fail (no depth test there,
     unexplained). HL D3D c1a0 same as 3121. The user confirmed the cars; the car glitch was
     never reproduced here, so z bias as its cause is an inference.
+  - 3128 (2026-12-23), Phase 1 on the physical T61. DirectDraw looks up the
+    first surface whose exclusive end exceeds the offset. Above 128 entries
+    it uses binary search down to eight candidates. vmhal3d caches texture
+    combiner state per GL context and unit. The sampler, bindings, uploads,
+    alpha test and matrices still update. Each change was benchmarked alone
+    and together on GTA III. Standing on the bridge, 25.57 -> 27.82 FPS.
+    Walking, 27.65 -> 29.21 FPS. With Frame Sync and Frame Limiter both off,
+    [walking improved from 27.86 to 30.60 FPS](../analysis/t61-remote/gta3/uncapped/README.md).
+    These are color-readback intervals from one
+    run per build. The release binaries passed the DX6/DX8 depth, D3D8 smoke
+    and texture readback tests. See the [measurements and procedure](../analysis/t61-remote/gta3/phase1/README.md).
 
 ### NEXT: (a) real present for the nouveau screen (wgl_present is a stub guard, so a
 drawn frame never reaches the display) - read the GPU color buffer back via the shim

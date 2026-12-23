@@ -60,13 +60,7 @@ static surface_t *surfaces_tlb = NULL;
 static DWORD surfaces_tlb_size = 0;
 static DWORD surfaces_tlb_length = 0;
 
-#define SURF_MATCH(_i, _off) \
-	(surfaces_tlb[(_i)].off_start >= (_off) && \
-	surfaces_tlb[(_i)].off_end < (_off))
-
-#define SURF_MATCH_RANGE(_i, _off_start, _off_end) \
-	(surfaces_tlb[(_i)].off_start >= (_off_end) && \
-	surfaces_tlb[(_i)].off_end < (_off_start))
+#include "surf_lookup.h"
 
 static BOOL surf_off_valid(void *flat)
 {
@@ -106,7 +100,7 @@ static void surf_notify(DWORD msg, void *flat, DWORD uid)
 	hda->dd_fifo_top = x;
 }
 
-static void surf_move(DWORD start_index, DWORD new_cnt, DWORD old_cnt)
+static BOOL surf_move(DWORD start_index, DWORD new_cnt, DWORD old_cnt)
 {
 	DWORD move_cnt = surfaces_tlb_length - start_index - old_cnt;
 	DWORD move_src = start_index + old_cnt;
@@ -129,7 +123,7 @@ static void surf_move(DWORD start_index, DWORD new_cnt, DWORD old_cnt)
 		}
 		else
 		{
-			return;
+			return FALSE;
 		}
 	}
 
@@ -139,6 +133,7 @@ static void surf_move(DWORD start_index, DWORD new_cnt, DWORD old_cnt)
 	}
 
 	surfaces_tlb_length += resize;
+	return TRUE;
 }
 
 static BOOL surf_cmp(surface_t *s, void *flat, FBHDA_DD_surface_t *i)
@@ -165,114 +160,15 @@ static BOOL surf_cmp(surface_t *s, void *flat, FBHDA_DD_surface_t *i)
 	return FALSE;
 }
 
-#if 0
-static BOOL sutf_tlb_lookup(void *flat, DWORD size, surface_t **first, DWORD *count)
+static BOOL surf_find(void *flat, surface_t **first)
 {
 	DWORD off = surf_off(flat);
-	DWORD off_end = off + size;
-	if(surfaces_tlb_length > 0)
-	{
-		DWORD step = surfaces_tlb_length / 2;
-		DWORD index = step;
-		BOOL match = FALSE;
-		
-		/* bisection method for find match surface */
-		for(;;)
-		{
-			step /= 2;
-			if(step == 0) step = 1;
-			
-			if(SURF_MATCH(index, off))
-			{
-				match = TRUE;
-				break;
-			}
-			else if(surfaces_tlb[index].off_start < off)
-			{
-				if(index == 0) break; /* reach first item */
-				index -= step;
-			}
-			else
-			{
-				if(index == surfaces_tlb_length-1) break; /* reach last item */
-				index += step;
-			}
-		}
-		
-		if(match)
-		{
-			DWORD index_end = index+1;
-			
-			/* adjust position to the first item */
-			/* TODO: we realy need this? */
-			while(index > 0)
-			{
-				if(SURF_MATCH(index-1, off))
-				{
-					index--;
-				}
-				else break;
-			}
-			
-			/* scan to last item */
-			while(index_end < surfaces_tlb_length)
-			{
-				if(SURF_MATCH_RANGE(index_end, off, off_end))
-				{
-					index_end++;
-				}
-				else break;
-			}
-			
-			*first = &surfaces_tlb[index];
-			if(count)
-			{
-				*count = index_end - index;
-			}
-			return TRUE;
-		}
-	}
-	
-	return FALSE;
+	DWORD i = surf_lookup(surfaces_tlb, surfaces_tlb_length, off, 1, NULL);
+	if(i == surfaces_tlb_length || surfaces_tlb[i].off_start > off)
+		return FALSE;
+	*first = surfaces_tlb + i;
+	return TRUE;
 }
-#else
-static BOOL sutf_tlb_lookup(void *flat, DWORD size, surface_t **first, DWORD *count)
-{
-	DWORD off = surf_off(flat);
-	DWORD i;
-	DWORD cnt = 0;
-	for(i = 0; i < surfaces_tlb_length; i++)
-	{
-		if(surfaces_tlb[i].off_end > off)
-		{
-			while(i < surfaces_tlb_length)
-			{
-				if(off + size > surfaces_tlb[i].off_start)
-				{
-					if(cnt == 0)
-					{
-						*first = surfaces_tlb+i;
-					}
-					cnt++;
-				}
-				else
-				{
-					break;
-				}
-				i++;
-			}
-			break;
-		}
-	}
-
-	if(count != NULL)
-	{
-		*count = cnt;
-	}
-
-	return cnt > 0 ? TRUE : FALSE;
-}
-#endif
 
 static void surf_watch(surface_t *surf, DWORD action)
 {
@@ -322,7 +218,7 @@ BOOL FBHDA_DD_surface_get(void *flat, FBHDA_DD_surface_t *info)
 		return FALSE;
 	}
 
-	if(sutf_tlb_lookup(flat, 1, &s, NULL))
+	if(surf_find(flat, &s))
 	{
 		info->uid     = s->uid;
 		info->four_cc = s->four_cc;
@@ -364,7 +260,7 @@ static void print_surfaces()
 
 BOOL FBHDA_DD_surface_set(void *flat, FBHDA_DD_surface_t *info)
 {
-	DWORD cnt;
+	DWORD cnt, index, off;
 	surface_t *first;
 
 	if(!surf_off_valid(flat))
@@ -374,9 +270,15 @@ BOOL FBHDA_DD_surface_set(void *flat, FBHDA_DD_surface_t *info)
 
 	//dbg_printf("FBHDA_DD_surface_set(%lX:%ld)\n", flat, info->size); /* 3126: per-surface, see print_surfaces */
 
-	if(sutf_tlb_lookup(flat, info->size, &first, &cnt))
+	off = surf_off(flat);
+	/* A wrapped or empty range would violate the search invariant. */
+	if(!info->size || info->size > hda->vram_size_virt - off)
+		return FALSE;
+	index = surf_lookup(surfaces_tlb, surfaces_tlb_length, off, info->size, &cnt);
+	if(cnt)
 	{
 		DWORD i;
+		first = surfaces_tlb + index;
 		if(cnt == 1)
 		{
 			if(surf_cmp(first, flat, info))
@@ -393,52 +295,25 @@ BOOL FBHDA_DD_surface_set(void *flat, FBHDA_DD_surface_t *info)
 			surf_notify(FBHDA_DD_DELETE, surf_flat(first+i), first[i].uid);
 			surf_watch(first+i, FBHDA_DD_DELETE);
 		}
-		
-		surf_move(surf_index(first), 1, cnt);
-		
-		first->off_start = ((BYTE*)flat) - ((BYTE*)hda->vram_pm32);
-		first->off_end   = first->off_start + info->size;
-		first->uid       = uid_seq++;
-		info->uid        = first->uid; /* the HAL matches dd_fifo items by this uid */
-		first->four_cc   = info->four_cc;
-		first->width     = info->width;
-		first->height    = info->height;
-		first->pitch     = info->pitch;
-		first->watchman_proc = NULL;
-		first->watchman_ctx  = NULL;
-		memcpy(&(first->attrs), &(info->attrs), sizeof(FBHDA_DD_surface_attrs_t));
-		
-		print_surfaces();
 	}
-	else
-	{
-		DWORD index = 0;
-		DWORD off = surf_off(flat);
-		for(index = 0; index < surfaces_tlb_length; index++)
-		{
-			if(surfaces_tlb[index].off_start > off)
-			{
-				break;
-			}
-		}
-		
-		surf_move(index, 1, 0);
-		
-		surfaces_tlb[index].off_start = off;
-		surfaces_tlb[index].off_end   = off + info->size;
-		surfaces_tlb[index].uid       = uid_seq++;
-		info->uid                     = surfaces_tlb[index].uid; /* (upstream returned 0 here) */
-		surfaces_tlb[index].four_cc   = info->four_cc;
-		surfaces_tlb[index].width     = info->width;
-		surfaces_tlb[index].height    = info->height;
-		surfaces_tlb[index].pitch     = info->pitch;
-		surfaces_tlb[index].watchman_proc = NULL;
-		surfaces_tlb[index].watchman_ctx  = NULL;
-		memcpy(&(surfaces_tlb[index].attrs), &(info->attrs), sizeof(FBHDA_DD_surface_attrs_t));
-		
-		print_surfaces();
-	}
-	
+
+	/* Insertion can relocate the table or fail to grow it. */
+	if(!surf_move(index, 1, cnt))
+		return FALSE;
+	first = surfaces_tlb + index;
+	first->off_start = off;
+	first->off_end   = off + info->size;
+	first->uid       = uid_seq++;
+	info->uid        = first->uid;
+	first->four_cc   = info->four_cc;
+	first->width     = info->width;
+	first->height    = info->height;
+	first->pitch     = info->pitch;
+	first->watchman_proc = NULL;
+	first->watchman_ctx  = NULL;
+	memcpy(&(first->attrs), &(info->attrs), sizeof(FBHDA_DD_surface_attrs_t));
+	print_surfaces();
+
 	//surf_notify(FBHDA_DD_CREATE, (DWORD)flat);
 	return TRUE;
 }
@@ -450,7 +325,7 @@ void FBHDA_DD_surface_delete(void *flat)
 
 	if(surf_off_valid(flat))
 	{
-		if(sutf_tlb_lookup(flat, 1, &s, NULL))
+		if(surf_find(flat, &s))
 		{
 			DWORD index = surf_index(s);
 			surf_notify(FBHDA_DD_DELETE, flat, s->uid);
@@ -469,7 +344,7 @@ BOOL FBHDA_DD_surface_modify(void *flat)
 
 	if(surf_off_valid(flat))
 	{
-		if(sutf_tlb_lookup(flat, 1, &s, NULL))
+		if(surf_find(flat, &s))
 		{
 			surf_notify(FBHDA_DD_MODIFY, flat, s->uid);
 			surf_watch(s, FBHDA_DD_MODIFY);
@@ -486,7 +361,7 @@ void FBHDA_DD_surface_notify(void *flat)
 	
 	if(surf_off_valid(flat))
 	{
-		if(sutf_tlb_lookup(flat, 1, &s, NULL))
+		if(surf_find(flat, &s))
 		{
 			surf_notify(FBHDA_DD_NOTIFY, flat, s->uid);
 			surf_watch(s, FBHDA_DD_NOTIFY);
@@ -499,7 +374,7 @@ BOOL FBHDA_DD_surface_watch(void *flat, FBHDA_DD_watch_callback_t callback)
 	surface_t *s;
 	if(surf_off_valid(flat))
 	{
-		if(sutf_tlb_lookup(flat, 1, &s, NULL))
+		if(surf_find(flat, &s))
 		{
 			s->watchman_proc = callback;
 			if(callback)

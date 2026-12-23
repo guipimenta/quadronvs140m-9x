@@ -1,0 +1,15 @@
+nvprobe build (exe): 3128
+NVIDIA G86 probe result
+  build     : vxd=3128  exe=3128
+  scan      : 19 PCI functions seen, host0(0:0.0)=2A008086
+  NVIDIA    : 1 function(s); first devid=0429 class/rev=030000A1 bdf=010000
+  found     : 1
+  PCI       : 01:00.0  10DE:0429  subsys 20D817AA
+  BAR0 MMIO : phys DE000000  size 01000000
+  BAR1 VRAM : phys E0000000  size 10000000
+  BOOT0     : 086900A2
+  chipset   : 0x86   family 0x08   rev 0xA2   mmio_ok 1
+  VRAM      : 128 MB (PFB 0x10020C cfg0 01001800 cfg1 01449000)
+  layout    : window 0-24 MB (blitter/flip), EVO reserved 24-32 MB+32K, check: OK
+  => G86 confirmed (Quadro NVS 140M family). We can talk to the chip.
+exit code 0

@@ -1,0 +1,5 @@
+S frames 0 span 0 ms avg 0.0 fps worst 0 ms >50ms 0 >100ms 0 >250ms 0
+E 0.3 tick0 208561
+E 14998.9 down w
+E 27000.5 up w
+E 30506.2 end
