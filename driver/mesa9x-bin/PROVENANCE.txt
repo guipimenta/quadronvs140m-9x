@@ -52,3 +52,9 @@ built against API 20250702 - usable for Direct3D only, never as the ICD.
 2026-11-01 (build 3124) - mesa3d.dll = the 3123 tree and patches unchanged; only the shim
   (driver/vmdisp9x-nv/nvshim.c, compiled into the DLL by the .mk) changed: storage kinds
   tracked per page. `make mesa3d.w98me.dll`; impcheck: none missing.
+
+Build 3129 uses nv50-submit.patch on a private copy of nvshim.c. The patch
+skips unrelated 3D packets in the range scanner and preserves fence handling.
+Run tools/remote/build_phase4.sh NEW_DIRECTORY WIN98_EXPORTS normal with the
+project Mesa9x build tree. Package mesa/mesa3d.w98me.dll as mesa3d.dll.
+SHA-256 5e5f666833c213d4d912f4bf2b09cd35f828b9d9787523a15ec4525d8096c6d1

@@ -1,0 +1,13 @@
+run,scene,segment,end_ms,intervals,fps,draws,refresh_ms
+A,bridge_active,1,3300,89,29.154,1006.843,5.4287
+A,bridge_active,2,6400,99,31.953,958.333,4.9675
+A,bridge_active,3,9500,113,36.419,800.717,4.3234
+A,bridge_active,4,12600,108,34.853,883.574,4.7163
+A,bridge_active,5,15700,110,35.47,877.609,4.5892
+A,bridge_active,6,18800,105,34.124,913.61,4.8834
+B,bridge_active,1,3300,93,30.437,1006.172,5.3632
+B,bridge_active,2,6400,105,33.77,959.505,4.9495
+B,bridge_active,3,9500,118,38.074,806.915,4.3918
+B,bridge_active,4,12600,115,37.131,882.67,4.6255
+B,bridge_active,5,15700,118,38.047,874.186,4.51
+B,bridge_active,6,18800,112,36.131,919.446,4.9507

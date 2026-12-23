@@ -1,0 +1,276 @@
+vmhal3d on top of build 3128 (vmhal3d-texenv). Keep the original XYZRHW
+unprojection and DX7+ depth mapping. Stage clip coordinates per context
+and leave colours and texture coordinates in the caller's arrays. Reuse
+identity matrices only for consecutive same-FVF draws in a DP2 buffer.
+Apply to LF sources after the existing patch stack.
+
+--- a/mesa3d.h
++++ b/mesa3d.h
+@@ -282,10 +282,18 @@
+ 	GLfloat factor[4];
+ };
+ 
++struct mesa_tl_position
++{
++	GLfloat clip[4];
++	DWORD draw;
++};
++
+ typedef struct mesa3d_ctx
+ {
+ 	LONG thread_lock;
+ 	struct mesa_texenv_key texenv[MESA_TMU_MAX];
++	struct mesa_tl_position *tl_position;
++	DWORD tl_capacity, tl_draw;
+ 	BOOL texenv_valid[MESA_TMU_MAX];
+ 	//mesa3d_texture_t *tex[MESA3D_MAX_TEXS];
+ 	//hashtable_t *ht_dxid_local; JH: no, all surfaces are global
+--- a/mesa3d.c
++++ b/mesa3d.c
+@@ -754,6 +754,8 @@
+ 		ctx->temp.buf = NULL;
+ 	}
+ 
++	if(ctx->tl_position)
++		hal3d_free((void **)&ctx->tl_position);
+ 	MesaLightDestroyAll(ctx);
+ 	MesaFreePals(ctx);
+ 	MesaVSDestroyAll(ctx);
+--- a/mesa3d_draw.c
++++ b/mesa3d_draw.c
+@@ -911,8 +911,71 @@
+ 	}
+ }
+ 
++/* Transformed vertices already have screen coordinates. Only position needs
++ * conversion. Keep diffuse and texture pointers on the original buffer, so
++ * the same indices can be used for all arrays. Do not cache vertex contents
++ * across draws: user memory can change even when the pointer is unchanged. */
++static BOOL MesaTLStage(mesa3d_ctx_t *ctx, mesa_fast_arrays_t *fa, DWORD first,
++	DWORD count, const void *indices, DWORD step, DWORD limit)
++{
++	DWORD i, high = 0;
++	const WORD *ix16 = indices;
++	const DWORD *ix32 = indices;
++	if(!fa->xyzw || fa->xyzw_stride < 16 || !count || count > 3*65536 ||
++	   ctx->state.vertex.type.xyzw != MESA_VDT_FLOAT4 ||
++	   ctx->state.vertex.type.normal != MESA_VDT_NONE)
++		return FALSE;
++
++	if(indices)
++	{
++		if(step != 2 && step != 4) return FALSE;
++		for(i = 0; i < count; i++)
++		{
++			DWORD v = step == 2 ? ix16[first+i] : ix32[first+i];
++			if(v > high) high = v;
++		}
++	}
++	else
++	{
++		if(first > 65535 || count > 65536-first) return FALSE;
++		high = first + count - 1;
++	}
++	/* Bound per-context scratch memory and avoid wrapping the source offset. */
++	if(high >= limit || high > 65535 || high > (0xffffffffUL-15)/fa->xyzw_stride)
++		return FALSE;
++	if(high >= ctx->tl_capacity)
++	{
++		DWORD n = 64;
++		while(n <= high) n *= 2;
++		if(!hal3d_realloc((void **)&ctx->tl_position, n * sizeof(*ctx->tl_position)))
++			return FALSE;
++		ctx->tl_capacity = n;
++	}
++
++	if(++ctx->tl_draw == 0)
++	{
++		memset(ctx->tl_position, 0, ctx->tl_capacity * sizeof(*ctx->tl_position));
++		ctx->tl_draw = 1;
++	}
++	for(i = 0; i < count; i++)
++	{
++		DWORD v = !indices ? first+i : step == 2 ? ix16[first+i] : ix32[first+i];
++		struct mesa_tl_position *p = ctx->tl_position + v;
++		if(p->draw != ctx->tl_draw)
++		{
++			const GLfloat *fv = (const GLfloat *)(fa->xyzw + v * fa->xyzw_stride);
++			SV_UNPROJECT(p->clip, fv[0], fv[1], fv[2], fv[3]);
++			p->draw = ctx->tl_draw;
++		}
++	}
++	fa->xyzw = (const BYTE *)ctx->tl_position;
++	fa->xyzw_stride = sizeof(*ctx->tl_position);
++	return TRUE;
++}
++
+ /* TRUE: the client arrays describe this draw, the caller issues one glDraw* */
+-static BOOL MesaFastArrays(mesa3d_entry_t *entry, mesa3d_ctx_t *ctx, const mesa_fast_arrays_t *fa)
++static BOOL MesaFastArrays(mesa3d_entry_t *entry, mesa3d_ctx_t *ctx, mesa_fast_arrays_t *fa,
++	DWORD first, DWORD count, const void *indices, DWORD index_step, DWORD limit)
+ {
+ 	int i;
+ 	DWORD m = ctx->state.material.untracked;
+@@ -926,7 +989,7 @@
+ 	}
+ 	if(mesa_fast_off) return FALSE;
+ 
+-	if(ctx->state.vertex.xyzrhw || ctx->matrix.weight != 0) return FALSE;
++	if(ctx->matrix.weight != 0) return FALSE;
+ 	if(ctx->state.shade_gl != GL_SMOOTH) return FALSE;
+ 	if(ctx->state.vertex.type.xyzw != MESA_VDT_FLOAT3 && ctx->state.vertex.type.xyzw != MESA_VDT_FLOAT4) return FALSE;
+ 	if(tn != MESA_VDT_NONE && tn != MESA_VDT_FLOAT3 && tn != MESA_VDT_FLOAT4) return FALSE;
+@@ -958,6 +1021,9 @@
+ 		if(MesaFastSize(ctx->state.vertex.type.texcoords[ctx->state.tmu[i].coordindex]) == 0) return FALSE;
+ 	}
+ 
++	if(ctx->state.vertex.xyzrhw && !MesaTLStage(ctx, fa, first, count, indices, index_step, limit))
++		return FALSE;
++
+ 	entry->proc.pglVertexPointer(ctx->state.vertex.type.xyzw == MESA_VDT_FLOAT3 ? 3 : 4, GL_FLOAT, fa->xyzw_stride, fa->xyzw);
+ 	MesaFastClient(entry, ctx, MESA_FA_VERTEX, GL_VERTEX_ARRAY, TRUE);
+ 
+@@ -1062,15 +1128,34 @@
+ 
+ #define FAST_DRAW_END if(ctx->fast_cm){ entry->proc.pglDisable(GL_COLOR_MATERIAL); }
+ 
++/* DX6 DP2 indexed primitives bypass MesaVertexDrawBlockIndex. The
++ * command parser has checked the index data length. Check vertex bounds
++ * before offsetting the interleaved pointers or staging any positions. */
++static BOOL MesaTLIndexed(mesa3d_ctx_t *ctx, GLenum gltype, BYTE *vertices,
++	DWORD limit, DWORD base, const WORD *indices, DWORD count)
++{
++	mesa3d_entry_t *entry = ctx->entry;
++	mesa_fast_arrays_t fa;
++	DWORD stride = ctx->state.vertex.stride;
++	if(!ctx->state.vertex.xyzrhw || !vertices || !stride || base >= limit ||
++	   base > 0xffffffffUL / stride || !count) return FALSE;
++	MesaFastFromBuffer(ctx, &fa, vertices + base * stride, stride);
++	if(!MesaFastArrays(entry, ctx, &fa, 0, count, indices, 2, limit - base))
++		return FALSE;
++	entry->proc.pglDrawElements(gltype, count, GL_UNSIGNED_SHORT, indices);
++	FAST_DRAW_END
++	return TRUE;
++}
++
+ #define FAST_DRAW_ARRAYS(_first) \
+-	if(MesaFastArrays(entry, ctx, &fa)){ \
++	if(MesaFastArrays(entry, ctx, &fa, (_first), cnt, NULL, 0, ~0UL)){ \
+ 		entry->proc.pglDrawArrays(gltype, (_first), cnt); \
+ 		FAST_DRAW_END \
+ 		return; \
+ 	}
+ 
+ #define FAST_DRAW_ELEMENTS(_index, _first, _stride8) \
+-	if(MesaFastArrays(entry, ctx, &fa)){ \
++	if(MesaFastArrays(entry, ctx, &fa, (_first), cnt, (_index), (_stride8), ~0UL)){ \
+ 		if((_stride8) == 4) \
+ 			entry->proc.pglDrawElements(gltype, cnt, GL_UNSIGNED_INT, ((const DWORD*)(_index)) + (_first)); \
+ 		else \
+--- a/mesa3d_draw6.c
++++ b/mesa3d_draw6.c
+@@ -357,7 +357,7 @@
+ 		// sr = FALSE;
+ 	}
+ 
+-	if(ctx->state.vertex.xyzrhw)
++	if(ctx->state.vertex.xyzrhw && !ctx->matrix.identity_mode)
+ 	{
+ 		MesaSpaceIdentitySet(ctx);
+ 	}
+@@ -370,9 +370,21 @@
+ 	}
+ }
+ 
+-NUKED_INLINE void draw_fvf_end(mesa3d_ctx_t *ctx)
++static BOOL MesaTLContinuation(BYTE cmd)
+ {
+-	MesaSpaceIdentityReset(ctx);
++	switch(cmd)
++	{
++		case D3DDP2OP_TRIANGLEFAN:
++		case D3DDP2OP_TRIANGLESTRIP:
++		case D3DDP2OP_TRIANGLELIST:
++		case D3DDP2OP_TRIANGLEFAN_IMM:
++		case D3DDP2OP_INDEXEDTRIANGLELIST2:
++		case D3DDP2OP_INDEXEDTRIANGLELIST:
++		case D3DDP2OP_INDEXEDTRIANGLEFAN:
++		case D3DDP2OP_INDEXEDTRIANGLESTRIP:
++			return TRUE;
++	}
++	return FALSE;
+ }
+ 
+ #define COMMAND(_s) case _s: TRACE("render: %s", #_s);
+@@ -391,7 +403,7 @@
+ 
+ #define RENDER_BEGIN(_fvf) draw_fvf(ctx, _fvf)
+ 
+-#define RENDER_END draw_fvf_end(ctx); SET_DIRTY
++#define RENDER_END SET_DIRTY
+ 
+ #define PD2_ERROR *error_offset = (LPBYTE)inst - (LPBYTE)cmdBufferStart; WARN("D3DERR_COMMAND_UNPARSED"); return D3DERR_COMMAND_UNPARSED
+ 
+@@ -604,6 +616,9 @@
+ 	while((LPBYTE)inst < cmdBufferEnd)
+ 	{
+ 		LPBYTE prim = (LPBYTE)(inst + 1);
++		if(ctx->matrix.identity_mode && (ctx->state.recording ||
++		   ctx->state.vertex.code != fvf || !MesaTLContinuation(inst->bCommand)))
++			MesaSpaceIdentityReset(ctx);
+ 		if(!ctx->state.recording)
+ 		{
+ 			switch((D3DHAL_DP2OPERATION)inst->bCommand)
+@@ -907,7 +922,8 @@
+ 					TOPIC("DRAW", "DRAW - D3DDP2OP_INDEXEDTRIANGLESTRIP, primitives = %d, vertices = %d", inst->wPrimitiveCount, count);
+ 
+ 					RENDER_BEGIN(fvf);
+-					if(count >= 3)
++					if(count >= 3 && !MesaTLIndexed(ctx, GL_TRIANGLE_STRIP, vertices,
++					   vertices_max, base, pos, count))
+ 					{
+ 						entry->proc.pglBegin(GL_TRIANGLE_STRIP);
+ 						for(i = 0; i < count; i++)
+@@ -939,6 +955,13 @@
+ 					CHECK_DATA(base+pos[0]);
+ 
+ 					RENDER_BEGIN(fvf);
++					if(MesaTLIndexed(ctx, GL_TRIANGLE_FAN, vertices, vertices_max,
++					   base, pos, inst->wPrimitiveCount + 2))
++					{
++						RENDER_END;
++						NEXT_INST(0);
++						break;
++					}
+ 					entry->proc.pglBegin(GL_TRIANGLE_FAN);
+ 					MesaVertexBuffer(entry, ctx, vertices, base+pos[0], ctx->state.vertex.stride);
+ 					for(i = 0; i < inst->wPrimitiveCount+2; i++)
+@@ -981,6 +1004,13 @@
+ 					prim += sizeof(D3DHAL_DP2STARTVERTEX);
+ 
+ 					RENDER_BEGIN(fvf);
++					if(MesaTLIndexed(ctx, GL_TRIANGLES, vertices, vertices_max,
++					   base, (const WORD *)prim, inst->wPrimitiveCount * 3))
++					{
++						RENDER_END;
++						NEXT_INST_TC(D3DHAL_DP2INDEXEDTRIANGLELIST2, inst->wPrimitiveCount);
++						break;
++					}
+ 					MesaReverseCull(ctx);
+ 					entry->proc.pglBegin(GL_TRIANGLES);
+ 					for(i = 0; i < inst->wPrimitiveCount; i++)
+--- a/d3dhal.c
++++ b/d3dhal.c
+@@ -342,10 +342,10 @@
+ 		ctx->state.shade_uniform = MesaDraw6ColorsUniform(ctx, cmdBufferStart, cmdBufferEnd, vertices, pd->dwVertexType, pd->dwVertexLength);
+ 		MesaShadeApply(ctx);
+ 		rc = MesaDraw6(ctx, cmdBufferStart, cmdBufferEnd, vertices, UMVertices, pd->dwVertexType, &pd->dwErrorOffset, RStates, pd->dwVertexLength);
++		/* Balance the last TL run even when the parser returns an error. */
++		MesaSpaceIdentityReset(ctx);
+ 		ctx->state.shade_uniform = FALSE;
+ 		MesaShadeApply(ctx);
+-
+-		//MesaSpaceIdentityReset(ctx);
+ 	GL_BLOCK_END
+ 
+ 	pd->ddrval = rc;

@@ -44,11 +44,20 @@ static void check(const char *name, int x0, int y0, int x1, int y1, char want)
 }
 #define TRY(e) do { HRESULT _h = (e); if (FAILED(_h)) { fprintf(lg, "line %d: %s = %08lx\r\n", __LINE__, #e, (unsigned long)_h); fclose(lg); return 2; } } while (0)
 static HRESULT CALLBACK zfmt(DDPIXELFORMAT *pf, void *o) { if (pf->dwFlags == DDPF_ZBUFFER && pf->dwZBufferBitDepth == 16) { memcpy(o, pf, sizeof(*pf)); return D3DENUMRET_CANCEL; } return D3DENUMRET_OK; }
+#ifdef NV_PHASE2
+#include "tl_arrays_test.h"
+#endif
+
 int main(void)
 {
 	IDirectDraw *dd0; IDirectDraw4 *dd; IDirect3D3 *d3d; IDirectDrawSurface4 *prim, *zb; DDSURFACEDESC2 sd; DDSCAPS2 caps; D3DVIEWPORT2 v; D3DMATRIX P, I; WNDCLASSA wc; HWND wnd; int b;
 	float n = 0.9f, f = 1000.0f, q = f / (f - n);
-	lg = fopen("zorder6.txt", "wb"); if (!lg) return 2;
+#ifdef NV_PHASE2
+	lg = fopen("p2test.txt", "wb");
+#else
+	lg = fopen("zorder6.txt", "wb");
+#endif
+	if (!lg) return 2;
 	memset(&wc, 0, sizeof(wc)); wc.lpfnWndProc = DefWindowProcA; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "zorder6"; RegisterClassA(&wc);
 	wnd = CreateWindowA("zorder6", "zorder6", WS_POPUP | WS_VISIBLE, 0, 0, 640, 480, NULL, NULL, wc.hInstance, NULL);
 	TRY(DirectDrawCreate(NULL, &dd0, NULL)); TRY(IDirectDraw_QueryInterface(dd0, &IID_IDirectDraw4, (void **)&dd));
@@ -74,6 +83,9 @@ int main(void)
 	for (b = 1; b <= 16; b *= 4) { char nm[64]; sprintf(nm, "z bias %d lifts a decal over its surface", b);
 		begin(); rs(D3DRENDERSTATE_ZBIAS, 0); quad3(60, -60, 60, 40, 60, RED); rs(D3DRENDERSTATE_ZBIAS, b); quad3(60, -60, 60, 40.0005f, 60.0005f, GREEN); rs(D3DRENDERSTATE_ZBIAS, 0); check(nm, 200, 160, 440, 320, 'g'); }
 	begin(); rs(D3DRENDERSTATE_ZBIAS, 16); quad3(60, -60, 60, 40, 60, RED); rs(D3DRENDERSTATE_ZBIAS, 0); quad3(60, -60, 60, 40, 60, GREEN); check("a biased surface stays over an unbiased one", 200, 160, 440, 320, 'r');
+#ifdef NV_PHASE2
+	if (tl_tests()) bad++;
+#endif
 	fprintf(lg, "%s: %d failed\r\n", bad ? "FAIL" : "PASS", bad); fclose(lg);
 	IDirect3DViewport3_Release(vp); IDirect3DDevice3_Release(dev); IDirect3D3_Release(d3d); IDirectDraw4_RestoreDisplayMode(dd); IDirectDraw4_SetCooperativeLevel(dd, wnd, DDSCL_NORMAL);
 	return bad ? 1 : 0;

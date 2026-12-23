@@ -32,19 +32,15 @@ static IDirect3DTexture8 *solid(WORD c)
     return t;
 }
 
-static void check(const char *label, WORD expected)
+static void check_vertices(const char *label, WORD expected, const void *verts, UINT stride)
 {
-    struct vertex { float x,y,z,w; DWORD color; float u,v; };
-    static const struct vertex verts[] = {
-        {20,20,0,1,0xff0000ff,0,0},{620,20,0,1,0xff0000ff,1,0},
-        {20,460,0,1,0xff0000ff,0,1},{620,460,0,1,0xff0000ff,1,1}};
     IDirect3DSurface8 *bb;
     D3DLOCKED_RECT r;
     int x,y,wrong=0;
     WORD pixel;
     TRY(IDirect3DDevice8_Clear(dev,0,NULL,D3DCLEAR_TARGET,0xff000000,1,0));
     TRY(IDirect3DDevice8_BeginScene(dev));
-    TRY(IDirect3DDevice8_DrawPrimitiveUP(dev,D3DPT_TRIANGLESTRIP,2,verts,sizeof(verts[0])));
+    TRY(IDirect3DDevice8_DrawPrimitiveUP(dev,D3DPT_TRIANGLESTRIP,2,verts,stride));
     TRY(IDirect3DDevice8_EndScene(dev));
     TRY(IDirect3DDevice8_GetBackBuffer(dev,0,D3DBACKBUFFER_TYPE_MONO,&bb));
     TRY(IDirect3DDevice8_CopyRects(dev,bb,NULL,0,copy,NULL));
@@ -59,6 +55,55 @@ static void check(const char *label, WORD expected)
     printf("%s %s want=%04x last=%04x wrong=%d\n",wrong?"FAIL":"ok",label,expected,pixel,wrong);
     if(wrong) ++bad;
 }
+
+static void check(const char *label, WORD expected)
+{
+    struct vertex { float x,y,z,w; DWORD color; float u,v; };
+    static const struct vertex verts[] = {
+        {20,20,0,1,0xff0000ff,0,0},{620,20,0,1,0xff0000ff,1,0},
+        {20,460,0,1,0xff0000ff,0,1},{620,460,0,1,0xff0000ff,1,1}};
+    check_vertices(label, expected, verts, sizeof(verts[0]));
+}
+
+#ifdef NV_SUBMIT_TEST
+static void check_arrays(IDirect3DTexture8 *red)
+{
+    struct xyz { float x,y,z; DWORD color; float u,v; };
+    struct padded { struct xyz v; DWORD pad[2]; } moved[4];
+    struct xyz verts[4];
+    IDirect3DTexture8 *split = solid(RED);
+    D3DLOCKED_RECT r;
+    int i, x, y;
+    TRY(IDirect3DTexture8_LockRect(split,0,&r,NULL,0));
+    for(y=0;y<16;y++)
+        for(x=8;x<16;x++) ((WORD *)((BYTE *)r.pBits+y*r.Pitch))[x] = GREEN;
+    TRY(IDirect3DTexture8_UnlockRect(split,0));
+    TRY(IDirect3DDevice8_SetVertexShader(dev,D3DFVF_XYZ|D3DFVF_DIFFUSE|D3DFVF_TEX1));
+    for(i=0;i<4;i++) {
+        verts[i]=(struct xyz){i&1?1:-1,i&2?-1:1,0.5f,0xff0000ff,1.25f,0.5f};
+        moved[i].v=verts[i];
+        moved[i].v.u=0.75f;
+    }
+    BIND(0,split);
+    TSS(0,ADDRESSU,D3DTADDRESS_WRAP);
+    check_vertices("wrap left",RED,verts,sizeof(*verts));
+    TSS(0,ADDRESSU,D3DTADDRESS_CLAMP);
+    check_vertices("clamp right",GREEN,verts,sizeof(*verts));
+    TSS(0,ADDRESSU,D3DTADDRESS_WRAP);
+    check_vertices("new pointer and stride",GREEN,moved,sizeof(*moved));
+    check_vertices("restore pointer and stride",RED,verts,sizeof(*verts));
+    for(i=0;i<4;i++) verts[i].u=0.75f;
+    check_vertices("same pointer changed bytes",GREEN,verts,sizeof(*verts));
+    BIND(0,red);
+    check_vertices("bind previous texture",RED,verts,sizeof(*verts));
+    BIND(0,split);
+    check_vertices("rebind split texture",GREEN,verts,sizeof(*verts));
+    TSS(0,COLORARG1,D3DTA_DIFFUSE);
+    check_vertices("diffuse array",BLUE,verts,sizeof(*verts));
+    BIND(0,NULL);
+    IDirect3DTexture8_Release(split);
+}
+#endif
 
 int main(void)
 {
@@ -93,6 +138,9 @@ int main(void)
         TSS(1,COLORARG1,D3DTA_TEXTURE); BIND(1,g); check("stage one",GREEN);
         TSS(1,COLOROP,D3DTOP_DISABLE); TSS(1,ALPHAOP,D3DTOP_DISABLE); BIND(1,NULL);
         check("stage zero again",RED);
+#ifdef NV_SUBMIT_TEST
+        check_arrays(r);
+#endif
         BIND(0,NULL); IDirect3DTexture8_Release(g); IDirect3DTexture8_Release(r);
         IDirect3DSurface8_Release(copy); IDirect3DDevice8_Release(dev);
     }

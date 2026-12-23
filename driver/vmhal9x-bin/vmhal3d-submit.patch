@@ -1,0 +1,274 @@
+Experimental draw submission and texture refresh changes for 3128.
+Apply to LF sources after vmhal3d-texenv, independent of the TL experiment.
+
+--- a/mesa3d.h
++++ b/mesa3d.h
+@@ -280,6 +280,13 @@
+ 	DWORD color_op, color_arg1, color_arg2, color_arg3;
+ 	DWORD alpha_op, alpha_arg1, alpha_arg2, alpha_arg3;
+ 	GLfloat factor[4];
++};
++
++struct mesa_array_desc
++{
++	const BYTE *ptr;
++	DWORD stride;
++	int size;
+ };
+ 
+ typedef struct mesa3d_ctx
+@@ -497,6 +504,8 @@
+ 	mesa_pal8_t *first_pal;
+ 
+ 	/* vertex-array fast path (mesa3d_draw.c) */
++	struct mesa_array_desc array_pos, array_color, array_normal, array_tc[MESA_TMU_MAX];
++	GLenum client_unit;
+ 	DWORD  fast_cs;      /* client arrays enabled in this GL context, MESA_FA_* bits */
+ 	GLenum fast_cm;      /* GL_COLOR_MATERIAL mode on for the current fast draw, 0 = off */
+ 	GLenum fast_cm_mode; /* last glColorMaterial mode set */
+@@ -667,7 +676,7 @@
+ NUKED_LOCAL void MesaBufferUploadDepth(mesa3d_ctx_t *ctx, const void *src);
+ NUKED_LOCAL void MesaBufferDownloadDepth(mesa3d_ctx_t *ctx, void *dst);
+ NUKED_LOCAL BOOL MesaBufferFBOSetup(mesa3d_ctx_t *ctx, int width, int height, int bpp);
+-NUKED_LOCAL void MesaBufferTextureLoad(mesa3d_ctx_t *ctx, DWORD dxid, int tmu, BOOL force);
++NUKED_LOCAL surfaceex_t *MesaBufferTextureLoad(mesa3d_ctx_t *ctx, DWORD dxid, int tmu, BOOL force);
+ /* no need GL_BLOCK */
+ NUKED_LOCAL void MesaBufferTexturesChanges(mesa3d_ctx_t *ctx);
+ NUKED_LOCAL void MesaDepthFillRecord(const hal3d_depthfill_t *df);
+--- a/mesa3d_draw.c
++++ b/mesa3d_draw.c
+@@ -210,8 +210,14 @@
+ 		}
+ 	}
+ 
++	/* A new DX8 stream with the same fixed layout changes the pointers,
++	 * not texture coordinate availability. Preserve any pending updates. */
++	BOOL same_layout = ctx->dxif == MESA_CTX_IF_DX8 && fvf_code != 0 &&
++		ctx->state.vertex.code == fvf_code && RDVSD_ISLEGACY(fvf_code);
+ 	ctx->state.vertex.code = fvf_code;
+ 	MesaFVFRecalc(ctx);
++	if(!same_layout)
++		MesaFVFRecalcCoords(ctx);
+ 	ctx->state.fvf_shader_dirty = FALSE;
+ 
+ 	TOPIC("SHADER", "MesaFVFSet type=0x%X, realsize=%d",
+@@ -415,8 +421,6 @@
+ 		MesaVSSetVertex(ctx, vs);
+ 	}
+ 
+-	MesaFVFRecalcCoords(ctx);
+-	
+ 	ctx->state.vertex.fast_draw = FALSE;
+ }
+ 
+@@ -911,6 +915,27 @@
+ 	}
+ }
+ 
++/* These client array descriptors are only written here. Enabled bits
++ * are tracked separately, and GL reads the current bytes on every draw.
++ * Each slot has a fixed element type. Zero size marks a fresh context. */
++NUKED_INLINE BOOL MesaArrayChanged(struct mesa_array_desc *a, const BYTE *ptr, DWORD stride, int size)
++{
++	if(a->ptr == ptr && a->stride == stride && a->size == size) return FALSE;
++	a->ptr = ptr;
++	a->stride = stride;
++	a->size = size;
++	return TRUE;
++}
++
++NUKED_INLINE void MesaClientUnit(mesa3d_entry_t *entry, mesa3d_ctx_t *ctx, GLenum unit)
++{
++	if(ctx->client_unit != unit)
++	{
++		entry->proc.pglClientActiveTexture(unit);
++		ctx->client_unit = unit;
++	}
++}
++
+ /* TRUE: the client arrays describe this draw, the caller issues one glDraw* */
+ static BOOL MesaFastArrays(mesa3d_entry_t *entry, mesa3d_ctx_t *ctx, const mesa_fast_arrays_t *fa)
+ {
+@@ -958,7 +983,9 @@
+ 		if(MesaFastSize(ctx->state.vertex.type.texcoords[ctx->state.tmu[i].coordindex]) == 0) return FALSE;
+ 	}
+ 
+-	entry->proc.pglVertexPointer(ctx->state.vertex.type.xyzw == MESA_VDT_FLOAT3 ? 3 : 4, GL_FLOAT, fa->xyzw_stride, fa->xyzw);
++	int components = ctx->state.vertex.type.xyzw == MESA_VDT_FLOAT3 ? 3 : 4;
++	if(MesaArrayChanged(&ctx->array_pos, fa->xyzw, fa->xyzw_stride, components))
++		entry->proc.pglVertexPointer(components, GL_FLOAT, fa->xyzw_stride, fa->xyzw);
+ 	MesaFastClient(entry, ctx, MESA_FA_VERTEX, GL_VERTEX_ARRAY, TRUE);
+ 
+ 	if(tn == MESA_VDT_NONE)
+@@ -968,14 +995,16 @@
+ 	}
+ 	else
+ 	{
+-		entry->proc.pglNormalPointer(GL_FLOAT, fa->normal_stride, fa->normal);
++		if(MesaArrayChanged(&ctx->array_normal, fa->normal, fa->normal_stride, 3))
++			entry->proc.pglNormalPointer(GL_FLOAT, fa->normal_stride, fa->normal);
+ 		MesaFastClient(entry, ctx, MESA_FA_NORMAL, GL_NORMAL_ARRAY, TRUE);
+ 	}
+ 
+ 	if(ctx->state.vertex.type.diffuse == MESA_VDT_D3DCOLOR)
+ 	{
+ 		/* D3DCOLOR 0xAARRGGBB = bytes B,G,R,A (ARB_vertex_array_bgra) */
+-		entry->proc.pglColorPointer(GL_BGRA, GL_UNSIGNED_BYTE, fa->diffuse_stride, fa->diffuse);
++		if(MesaArrayChanged(&ctx->array_color, fa->diffuse, fa->diffuse_stride, 4))
++			entry->proc.pglColorPointer(GL_BGRA, GL_UNSIGNED_BYTE, fa->diffuse_stride, fa->diffuse);
+ 		MesaFastClient(entry, ctx, MESA_FA_COLOR, GL_COLOR_ARRAY, TRUE);
+ 	}
+ 	else
+@@ -991,10 +1020,15 @@
+ 		if(on)
+ 		{
+ 			int ci = ctx->state.tmu[i].coordindex;
+-			entry->proc.pglClientActiveTexture(GL_TEXTURE0 + i);
+-			entry->proc.pglTexCoordPointer(MesaFastSize(ctx->state.vertex.type.texcoords[ci]), GL_FLOAT, fa->tc_stride[ci], fa->tc[ci]);
++			int size = MesaFastSize(ctx->state.vertex.type.texcoords[ci]);
++			if(MesaArrayChanged(&ctx->array_tc[i], fa->tc[ci], fa->tc_stride[ci], size))
++			{
++				MesaClientUnit(entry, ctx, GL_TEXTURE0 + i);
++				entry->proc.pglTexCoordPointer(size, GL_FLOAT, fa->tc_stride[ci], fa->tc[ci]);
++			}
+ 			if(!(ctx->fast_cs & bit))
+ 			{
++				MesaClientUnit(entry, ctx, GL_TEXTURE0 + i);
+ 				entry->proc.pglEnableClientState(GL_TEXTURE_COORD_ARRAY);
+ 				ctx->fast_cs |= bit;
+ 			}
+@@ -1003,7 +1037,7 @@
+ 		{
+ 			if(ctx->fast_cs & bit)
+ 			{
+-				entry->proc.pglClientActiveTexture(GL_TEXTURE0 + i);
++				MesaClientUnit(entry, ctx, GL_TEXTURE0 + i);
+ 				entry->proc.pglDisableClientState(GL_TEXTURE_COORD_ARRAY);
+ 				ctx->fast_cs &= ~bit;
+ 			}
+--- a/mesa3d_buffer.c
++++ b/mesa3d_buffer.c
+@@ -686,7 +686,10 @@
+ 	return mesa_dxt_native ? TRUE : FALSE;
+ }
+ 
+-NUKED_LOCAL void MesaBufferTextureLoad(mesa3d_ctx_t *ctx, DWORD dxid, int tmu, BOOL force)
++/* A clean bind can pass its borrowed surface directly to the immediately
++ * following ApplyTextureState. Never retain the rotating surfex_get slot
++ * across uploads, other lookups or another unit. */
++NUKED_LOCAL surfaceex_t *MesaBufferTextureLoad(mesa3d_ctx_t *ctx, DWORD dxid, int tmu, BOOL force)
+ {
+ 	TOPIC("SURFEX", "MesaBufferTextureLoad(..., %d, %d, %d)", dxid, tmu, force);
+ 	mesa3d_entry_t *entry = ctx->entry;
+@@ -704,7 +707,7 @@
+ 		GL_CHECK(entry->proc.pglDisable(GL_TEXTURE_CUBE_MAP));
+ 		GL_CHECK(entry->proc.pglDisable(GL_TEXTURE_2D));
+ 		ctx->state.tmu[tmu].active_dxid = 0;
+-		return;
++		return NULL;
+ 	}
+ 
+ 	if(se->dd->level & DDSURFACE_CUBE_MASK)
+@@ -768,7 +771,8 @@
+ 	
+ 	// filter!
+ 	TOPIC("SURFEX", "  target=%X, max_level=%d", target, max_level);
+-	if(se->gl->dirty || force)
++	BOOL uploading = se->gl->dirty || force;
++	if(uploading)
+ 	{
+ 		dd = se->dd;
+ 		int dd_level = 0;
+@@ -914,4 +918,5 @@
+ 	ctx->state.tmu[tmu].active_dxid = dxid;
+ 	ctx->state.tmu[tmu].reload = FALSE;
+ 	ctx->state.tmu[tmu].update = TRUE;
+-}
++	return uploading ? NULL : se;
++}
+--- a/mesa3d.c
++++ b/mesa3d.c
+@@ -2672,7 +2672,7 @@
+ 	}*/
+ }
+ 
+-static void ApplyTextureState(mesa3d_entry_t *entry, mesa3d_ctx_t *ctx, int tmu)
++static void ApplyTextureState(mesa3d_entry_t *entry, mesa3d_ctx_t *ctx, int tmu, surfaceex_t *bound)
+ {
+ 	static const GLfloat s_plane[] = { 1.0f, 0.0f, 0.0f, 0.0f };
+ 	static const GLfloat t_plane[] = { 0.0f, 1.0f, 0.0f, 0.0f };
+@@ -2704,9 +2704,10 @@
+ 
+ 	ts->active = FALSE;
+ 	
+-	surfaceex_t *image = NULL;
+-	
+-	if(ts->active_dxid)
++	/* The clean reload just selected this unit, enabled its target and
++	 * bound both texture names. Reuse that lookup only for this call. */
++	surfaceex_t *image = bound;
++	if(!bound && ts->active_dxid)
+ 	{
+ 		image = surfex_get(ctx, ts->active_dxid, TRUE, FALSE);
+ 	}
+@@ -2721,10 +2722,13 @@
+ 
+ 			if(vertex_coords || ts->coordscalc_used > 0)
+ 			{
+-				GL_CHECK(entry->proc.pglDisable(GL_TEXTURE_CUBE_MAP));
+-				GL_CHECK(entry->proc.pglEnable(GL_TEXTURE_2D));
+-				GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_2D, image->tex->gltex));
+-				GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_CUBE_MAP, 0));	
++				if(!bound)
++				{
++					GL_CHECK(entry->proc.pglDisable(GL_TEXTURE_CUBE_MAP));
++					GL_CHECK(entry->proc.pglEnable(GL_TEXTURE_2D));
++					GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_2D, image->tex->gltex));
++					GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_CUBE_MAP, 0));
++				}
+ 				ts->active = TRUE;
+ 			}
+ 		}
+@@ -2735,12 +2739,15 @@
+ 
+ 			if(vertex_coords || ts->coordscalc_used > 0)
+ 			{
+-			GL_CHECK(entry->proc.pglDisable(GL_TEXTURE_2D));
+-			GL_CHECK(entry->proc.pglEnable(GL_TEXTURE_CUBE_MAP));
+-			GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_2D, 0));
+-			GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_CUBE_MAP, image->tex->gltex));
+-			target = GL_TEXTURE_CUBE_MAP;
+-			ts->active = TRUE;
++				if(!bound)
++				{
++					GL_CHECK(entry->proc.pglDisable(GL_TEXTURE_2D));
++					GL_CHECK(entry->proc.pglEnable(GL_TEXTURE_CUBE_MAP));
++					GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_2D, 0));
++					GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_CUBE_MAP, image->tex->gltex));
++				}
++				target = GL_TEXTURE_CUBE_MAP;
++				ts->active = TRUE;
+ 			}
+ 		}
+ 
+@@ -3978,9 +3985,10 @@
+ 	int i;
+ 	for(i = 0; i < ctx->tmu_count; i++)
+ 	{
++		surfaceex_t *bound = NULL;
+ 		if(ctx->state.tmu[i].reload)
+ 		{
+-			MesaBufferTextureLoad(ctx, ctx->state.tmu[i].active_dxid, i, FALSE);
++			bound = MesaBufferTextureLoad(ctx, ctx->state.tmu[i].active_dxid, i, FALSE);
+ 			
+ 			ctx->state.tmu[i].update = TRUE;
+ 			//ctx->state.tmu[i].move   = TRUE;
+@@ -3989,7 +3997,7 @@
+ 
+ 		if(ctx->state.tmu[i].update)
+ 		{
+-			ApplyTextureState(ctx->entry, ctx, i);
++			ApplyTextureState(ctx->entry, ctx, i, bound);
+ 			ctx->state.tmu[i].update = FALSE;
+ 		}
+ 		

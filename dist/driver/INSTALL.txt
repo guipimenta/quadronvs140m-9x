@@ -1,5 +1,5 @@
 =====================================================================
-HOW TO USE (build 3128): install the driver, play the game
+HOW TO USE (build 3129): install the driver, play the game
 =====================================================================
 New machine: Display > Settings > Advanced > Adapter > Change > Have Disk > vmdisp9x.inf,
 pick the NVS 140M entry, reboot. The INF sets everything: every OpenGL program and (3116)
@@ -131,6 +131,12 @@ GoldSrc-shaped frame (600 glBegin/glEnd quads over 72 textures, 32 lightmap patc
 The autoexec.cfg in the half-life folder is the SOFTWARE-renderer speed config; on
 the GPU path it is optional (r_dynamic 0 and gl_picmip 1 still cut texture updates
 and texture memory).
+Build 3129 - DIRECT3D DRAW SUBMISSION AND NV50 COMMAND SCANNING
+Back up mesa3d.dll, vmhal3d.dll and nvmini.vxd before updating from 3128.
+In Safe Mode, copy all three from this package to C:\WINDOWS\SYSTEM.
+Reboot normally. Replace any older nvprobe.exe with the matching 3129 probe.
+The accelerated paths are enabled by default. Game settings are unchanged.
+
 Build 3128 - FASTER DIRECTDRAW SURFACE LOOKUP AND DIRECT3D TEXTURE STATE
 Updating from 3127 or 3126 requires both nvmini.vxd and vmhal3d.dll in
 C:\WINDOWS\SYSTEM. Copy in safe mode or use WININIT.INI and reboot. Replace

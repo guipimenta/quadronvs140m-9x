@@ -1,0 +1,31 @@
+--- a/driver/vmdisp9x-nv/nvshim.c
++++ b/driver/vmdisp9x-nv/nvshim.c
+@@ -1719,6 +1719,28 @@
+ 		uint32_t h = m[i], typ = h >> 29, subc = (h >> 13) & 7, mthd = h & 0x1ffc, n = (h >> 18) & 0x7ff, k;
+ 		if((typ != 0 && typ != 2) || i + 1 + n > count) return;   /* malformed: the puller walk reports it */
+ 		if(!verify && typ == 0 && subc == 3 && mthd == 0 && n == 1) g_3d_bound = 1;   /* 3122: SET_OBJECT 3D */
++		/* Inline vertices and constants are payload, not state changes
++		 * for this range walk. Skip only packets that cannot touch any
++		 * tracked method. An incrementing packet can cross a boundary.
++		 * Keep the SET_OBJECT check above and carry state across kicks. */
++		if(subc == 3 && n)
++		{
++			uint32_t last = typ == 0 ? mthd + 4 * (n - 1) : mthd;
++			if(mthd > 0x15f0 || last < 0x900 ||
++			   (mthd > 0xd78 && last < 0x1084))
++			{
++				i += 1 + n;
++				continue;
++			}
++			/* All non-incrementing elements set the same indexed flag.
++			 * The later VERTEX_END_GL still marks every enabled array. */
++			if(typ == 2 && (mthd == 0x15e8 || mthd == 0x15f0 || mthd == 0x1304))
++			{
++				s->va_indexed = 1;
++				i += 1 + n;
++				continue;
++			}
++		}
+ 		for(k = 0; k < n; k++)
+ 		{
+ 			uint32_t mm = typ == 0 ? mthd + 4 * k : mthd, v = m[i + 1 + k];

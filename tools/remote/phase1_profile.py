@@ -77,7 +77,7 @@ def instrument(root):
         read = "GL_CHECK(entry->proc.pglReadPixels(0, 0, ctx->state.sw, ctx->state.sh, format, type, dst));"
         s = once(s, read + "\n\n\tif(row_length)", "LARGE_INTEGER start_p1;\n\tQueryPerformanceCounter(&start_p1);\n\t"
                  + read + "\n\tp1_record(ctx->state.sw, ctx->state.sh, start_p1);\n\n\tif(row_length)")
-        a = s.index('NUKED_LOCAL void MesaBufferTextureLoad(')
+        a = s.index('MesaBufferTextureLoad(mesa3d_ctx_t *ctx,')
         rest, n = re.subn(r"(?m)^([ \t]*)(GL_CHECK\(entry->proc.pgl(?:Compressed)?TexImage2D\()",
                           r"\1P1.uploads++;\n\1\2", s[a:])
         if n != 3:

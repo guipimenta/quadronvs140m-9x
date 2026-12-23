@@ -1513,6 +1513,39 @@ C:\nvkick.txt, C:\nvclk.txt.
     These are color-readback intervals from one
     run per build. The release binaries passed the DX6/DX8 depth, D3D8 smoke
     and texture readback tests. See the [measurements and procedure](../analysis/t61-remote/gta3/phase1/README.md).
+  - Phase 2 experiment (2026-12-23), separate from 3128. The optional
+    vmhal3d-tlarrays.patch stages transformed positions per draw and shares
+    identity matrices across consecutive compatible DP2 commands. The
+    geometry replay gained 43%, but GTA III reused only two positions per
+    interval. On the [active GTA III routes](../analysis/t61-remote/phase2/README.md),
+    the bridge went from 32.88 to 33.28 FPS and the street from 30.03 to
+    29.62 FPS. Driving differed in car, camera and draw count. Keep 3128
+    as the baseline and profile the existing draw and texture state paths.
+  - Phase 3 experiment (2026-12-23), directly on 3128. The optional
+    vmhal3d-submit.patch avoids dirtying every texture unit on DX8 stream
+    changes with the same fixed format, reuses a clean texture load within
+    one refresh, and tracks GL client array descriptors. On the [GTA III
+    bridge](../analysis/t61-remote/gta3/phase3/README.md), 33.05 to 34.12
+    FPS in one pass each. Texture refresh fell from 5.83 to 4.73 ms per
+    frame. GL array draws still took about 14.2 ms. The street and driving
+    scenes diverged. The ordinary candidate passed depth, texture, array
+    and smoke tests. Keep it separate from the release. Next, profile
+    Mesa's draw path to separate vertex uploads, validation and waits.
+  - Phase 4 experiment (2026-12-23), Phase 3 HAL plus private Mesa9x
+    test builds. The [NV50 measurements](../analysis/t61-remote/gta3/phase4/README.md)
+    showed that the shim was walking inline vertex payloads word by word.
+    The optional driver/mesa9x-bin/nv50-submit.patch skips irrelevant
+    method ranges and coalesces repeated index flag writes in the scanner.
+    Bridge scanning fell from 2.70 to 0.50 ms per frame. Bridge FPS went
+    from 33.67 to 35.61 and street FPS from 30.01 to 31.52. One pass each.
+    The two driving scenes diverged. Scratch copies cost about 1 ms on
+    the bridge. Sequence waits happened outside NV50 draw. Next, isolate
+    waits inside color readback and profile the state tracker callbacks.
+    These tests used a private copy of Mesa.
+  - Build 3129 ships the Phase 3 HAL and Phase 4 Mesa scanner together,
+    without profiling or the Phase 2 vertex experiment. The VxD and
+    probe carry the new build number. Replace both DLLs and the VxD
+    together. See dist/driver/INSTALL.txt for the upgrade steps.
 
 ### NEXT: (a) real present for the nouveau screen (wgl_present is a stub guard, so a
 drawn frame never reaches the display) - read the GPU color buffer back via the shim
