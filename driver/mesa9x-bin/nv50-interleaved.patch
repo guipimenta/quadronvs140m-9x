@@ -1,0 +1,93 @@
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_vbo.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_vbo.c
+@@ -206,6 +206,67 @@
+    }
+ }
+ 
++#ifdef WIN9X
++/* Client arrays for position, colour and texture coordinates may all
++ * describe the same interleaved stream. Share one upload within a draw.
++ * Keep separate fetch descriptors and their original inclusive limits. */
++static unsigned
++nv50_upload_interleaved(struct nv50_context *nv50, uint64_t addrs[],
++                        uint32_t limits[])
++{
++   const struct nv50_vertex_stateobj *v = nv50->vertex;
++   const unsigned mask = nv50->vbo_user & ~nv50->vbo_constant;
++   uintptr_t low = UINTPTR_MAX, high = 0;
++   unsigned stride = 0;
++   struct nouveau_bo *bo;
++
++   if (!(mask & (mask - 1)) || v->instance_bufs ||
++       !nv50->vb_elt_limit || nv50->vb_elt_limit == UINT32_MAX)
++      return 0;
++
++   for (unsigned m = mask; m; m &= m - 1) {
++      const unsigned b = ffs(m) - 1;
++      if (b >= nv50->num_vtxbufs || !nv50->vtxbuf[b].is_user_buffer)
++         return 0;
++      const uintptr_t ptr = (uintptr_t)nv50->vtxbuf[b].buffer.user;
++      const unsigned bytes = v->vb_access_size[b];
++      if (!stride)
++         stride = v->strides[b];
++      if (!ptr || (ptr & 3) || !bytes || bytes > stride ||
++          stride != v->strides[b] || ptr > UINTPTR_MAX - bytes)
++         return 0;
++      low = MIN2(low, ptr);
++      high = MAX2(high, ptr + bytes);
++   }
++
++   /* With at least two vertices and all fields in one record, the
++    * original byte intervals overlap. Never include an unread gap. */
++   if (high - low > stride)
++      return 0;
++   const uint64_t base = (uint64_t)nv50->vb_elt_first * stride;
++   const uint64_t span = (uint64_t)nv50->vb_elt_limit * stride;
++   if (base > UINT32_MAX || span > UINT32_MAX ||
++       base + span > UINT32_MAX - (high - low) ||
++       base + span > UINTPTR_MAX - high)
++      return 0;
++   const uint32_t size = span + (high - low);
++   const uint64_t addr = nouveau_scratch_data(&nv50->base, (const void *)low,
++                                              base, size, &bo);
++   if (!addr)
++      return 0;
++   BCTX_REFN_bo(nv50->bufctx_3d, 3D_VERTEX_TMP, NOUVEAU_BO_GART |
++                NOUVEAU_BO_RD, bo);
++   for (unsigned m = mask; m; m &= m - 1) {
++      const unsigned b = ffs(m) - 1;
++      const uintptr_t delta = (uintptr_t)nv50->vtxbuf[b].buffer.user - low;
++      addrs[b] = addr + delta;
++      if (limits)
++         limits[b] = base + span + v->vb_access_size[b] - 1;
++   }
++   return mask;
++}
++#endif
++
+ static void
+ nv50_upload_user_buffers(struct nv50_context *nv50,
+                          uint64_t addrs[], uint32_t limits[])
+@@ -213,6 +274,12 @@
+    unsigned b;
+ 
+    assert(nv50->num_vtxbufs <= PIPE_MAX_ATTRIBS);
++#ifdef WIN9X
++   if (nv50_upload_interleaved(nv50, addrs, limits)) {
++      nv50->base.vbo_dirty = true;
++      return;
++   }
++#endif
+    for (b = 0; b < nv50->num_vtxbufs; ++b) {
+       struct nouveau_bo *bo;
+       const struct pipe_vertex_buffer *vb = &nv50->vtxbuf[b];
+@@ -239,6 +306,9 @@
+    struct nouveau_pushbuf *push = nv50->base.pushbuf;
+    unsigned i;
+    uint32_t written = 0;
++#ifdef WIN9X
++   written = nv50_upload_interleaved(nv50, address, NULL);
++#endif
+ 
+    for (i = 0; i < nv50->vertex->num_elements; ++i) {
+       struct pipe_vertex_element *ve = &nv50->vertex->element[i].pipe;

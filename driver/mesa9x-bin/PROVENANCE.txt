@@ -73,3 +73,10 @@ The private Mesa shim now reports 3131 in the VxD and shim log line.
 Build with tools/remote/build_phase8.sh NEW_DIRECTORY WIN98_EXPORTS release.
 Package NEW_DIRECTORY/mesa3d.dll. The other modes are for profiling only.
 SHA-256 35caa6b4edafe63f3d813c113ac90e7cfb9b88e727ba6c019b0eb16ddd8c3c4f
+
+Build 3132 applies nv50-interleaved.patch on top of the 3131 patch set.
+NV50 uploads overlapping client vertex arrays once per draw. Per-attribute
+addresses and limits, the inline path and synchronization are preserved.
+Build with tools/remote/build_phase9.sh NEW_DIRECTORY WIN98_EXPORTS release.
+Package NEW_DIRECTORY/mesa3d.dll. Both profiling modes are test-only.
+SHA-256 a884323cb4c82a0e3be9e854a3926acb5226cebf8f7f07496907528bb8db1656

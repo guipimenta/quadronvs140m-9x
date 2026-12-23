@@ -105,6 +105,10 @@ static void check_arrays(IDirect3DTexture8 *red)
 }
 #endif
 
+#ifdef NV_INTERLEAVED_TEST
+static void indexed_stream(IDirect3DTexture8 *, int);
+#endif
+
 int main(void)
 {
     WNDCLASSA wc={0};
@@ -140,6 +144,11 @@ int main(void)
         check("stage zero again",RED);
 #ifdef NV_SUBMIT_TEST
         check_arrays(r);
+#endif
+#ifdef NV_INTERLEAVED_TEST
+        IDirect3DTexture8 *white = solid(0xffff);
+        indexed_stream(white, pass);
+        IDirect3DTexture8_Release(white);
 #endif
         BIND(0,NULL); IDirect3DTexture8_Release(g); IDirect3DTexture8_Release(r);
         IDirect3DSurface8_Release(copy); IDirect3DDevice8_Release(dev);

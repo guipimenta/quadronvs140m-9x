@@ -1572,6 +1572,14 @@ C:\nvkick.txt, C:\nvclk.txt.
     33.00 FPS on the bridge and 30.65 to 31.04 on the street. Pooled 1%
     lows improved, with some variation between sessions. Keep the vertex
     threshold at 64, all resource references and normal GPU waits.
+  - Phase 9, [shared NV50 vertex uploads](../analysis/t61-remote/gta3/phase9/README.md).
+    Build 3132 combines overlapping client arrays once per draw. Two
+    confirmation runs averaged 32.68 to 33.59 FPS on the bridge and
+    30.92 to 32.02 on the street. Pooled 1% lows rose slightly and
+    bridge p99 increased 0.60 ms. Keep the original inline threshold,
+    ordinary copies and normal waits. The [XP driver comparison](../analysis/t61-remote/gta3/phase9/xp-rendering.md)
+    identifies a separate Direct3D display issue. Trace CPU locks and
+    page ownership before bypassing any DirectDraw shadow transfers.
 
 ### NEXT: (a) real present for the nouveau screen (wgl_present is a stub guard, so a
 drawn frame never reaches the display) - read the GPU color buffer back via the shim
