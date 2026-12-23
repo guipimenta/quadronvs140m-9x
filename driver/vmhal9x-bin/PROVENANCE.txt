@@ -14,7 +14,7 @@ Source checkout: /home/guilherme/projects/audio_reverse/vmhal9x-src
 vmdisp9x.dll is that build unchanged.
 
 vmhal9x.dll and vmhal3d.dll (since 2026-10-31, after build 3120; both again
-2026-11-18, vmhal3d.dll 2026-11-19) = the same commit and
+2026-11-18, vmhal3d.dll 2026-11-19 and 2026-12-23) = the same commit and
 config.mk with the patches from this folder, applied in this order:
   vmhal9x-flippitch.patch  (vmhal9x) flip-chain surfaces get the screen's pitch on any
                            driver, not only VESA (NV50 pads 800x600 rows to 1792 bytes)
@@ -48,12 +48,15 @@ config.mk with the patches from this folder, applied in this order:
   vmhal3d-freeptr.patch    (vmhal3d) hal3d_free gets the pointer's address in MesaDestroyCtx,
                            the failed-create path and MesaTempFree (HeapFree was called on the
                            buffer's first pixel: GTA 3 crashed in KernelEx when quitting)
+  vmhal3d-depthrange.patch (vmhal3d) D3D depth 0..w mapped to GL -w..w (z' = 2z - w, DX7+
+                           contexts) and the z bias sign negated (GTA 3: characters over the
+                           subtitles, car textures; tests: ../vmdisp9x-nv/tools/zorder*.c)
 The four after flatshade are Dungeon Keeper 2 (800x600 black world, menu text tiles; T61,
-GPU and llvmpipe); the last five are GTA 3 (2026-11-17/19; nop8 and destroyfree change vmhal9x.dll only).
+GPU and llvmpipe); the last six are GTA 3 (2026-11-17/19, 2026-12-23; nop8 and destroyfree change vmhal9x.dll only).
 Rebuild: git archive the commit into an empty folder, copy config.mk and the
 fixlink/nocrt/regex submodule folders (and fixlink.bin) from the checkout, strip the
-CRs of the twelve patched files (ddraw.c mesa3d.h mesa3d.c mesa3d_buffer.c d3dhal.c
-mesa3d_draw6.c vmhal9x.h blt32.c d3d.c vmhal3d.def mesa3d_draw.c mesa3d_api.h; upstream is CRLF), apply the
+CRs of the thirteen patched files (ddraw.c mesa3d.h mesa3d.c mesa3d_buffer.c d3dhal.c
+mesa3d_draw6.c vmhal9x.h blt32.c d3d.c vmhal3d.def mesa3d_draw.c mesa3d_api.h mesa3d_matrix.c; upstream is CRLF), apply the
 patches with patch -p1 (from the "--- a/" line on), make vmhal3d.dll vmhal9x.dll.
 The same steps without the patches rebuild the shipped 3118 DLLs byte for byte
 except the PE timestamp/checksum.

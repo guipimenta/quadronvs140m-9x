@@ -1,0 +1,84 @@
+vmhal3d (JHRobotics/vmhal9x 8bc480e), two depth differences between Direct3D and OpenGL:
+1. Direct3D clips at 0 <= z <= w, OpenGL at -w <= z <= w. The D3D projection went to GL
+   unchanged, so geometry between the eye and the near plane was not clipped and got a depth in
+   front of z = 0, where a game's 2D overlay is. z' = 2z - w, for the projection and for
+   pretransformed (XYZRHW) vertices; DX7+ contexts only (older ones have their own z scale).
+2. D3DRENDERSTATE_ZBIAS: a higher bias is closer to the eye, a higher glPolygonOffset is
+   farther, so the sign is negated (as wine9x does).
+Apply after vmhal3d-freeptr.patch, with the CRs of mesa3d_matrix.c stripped too.
+Checked on the T61 (2026-12-23, build 3127): driver/vmdisp9x-nv/tools/zorder.exe fails 6 of 9 cases
+on the 3126 DLL and passes all with this one; zorder6.exe (DirectX 6) passes with this one.
+
+--- a/mesa3d_matrix.c
++++ b/mesa3d_matrix.c
+@@ -325,6 +325,33 @@
+ 	0.0f,  0.0f,  0.0f,  1.0f
+ };
+ 
++/*
++ * nvmini 3127: Direct3D clips at 0 <= z <= w, GL at -w <= z <= w. With the D3D
++ * projection handed to GL unchanged, geometry between the eye and the near plane
++ * was not clipped and got a depth in front of z = 0, where games put their 2D
++ * overlays (GTA 3: close-up characters covered the subtitles). z' = 2z - w maps
++ * one volume to the other, and D3D z 0..1 to GL depth 0..1. DX7+ contexts only:
++ * older ones draw transformed vertices with their own z scale (0.99).
++ */
++#define DX_ZREMAP(_ctx) ((_ctx)->dxif >= MESA_CTX_IF_DX7)
++
++static const GLfloat initmatrix_z[16] =
++{
++	1.0f,  0.0f,  0.0f,  0.0f,
++	0.0f, -1.0f,  0.0f,  0.0f,
++	0.0f,  0.0f,  2.0f,  0.0f,
++	0.0f,  0.0f, -1.0f,  1.0f
++};
++
++/* the same z mapping for pretransformed (XYZRHW) vertices, which are already y-flipped */
++static const GLfloat identity_z[16] =
++{
++	1.0f,  0.0f,  0.0f,  0.0f,
++	0.0f,  1.0f,  0.0f,  0.0f,
++	0.0f,  0.0f,  2.0f,  0.0f,
++	0.0f,  0.0f, -1.0f,  1.0f
++};
++
+ NUKED_LOCAL void MesaApplyTransform(mesa3d_ctx_t *ctx, DWORD changes)
+ {
+ 	mesa3d_entry_t *entry = ctx->entry;
+@@ -340,7 +367,7 @@
+ 	if(changes & MESA_TF_PROJECTION)
+ 	{
+ #if DX_INVERT == INV_PROJECTION
+-		matmultf(ctx->matrix.proj, initmatrix, ctx->matrix.projfix);
++		matmultf(ctx->matrix.proj, DX_ZREMAP(ctx) ? initmatrix_z : initmatrix, ctx->matrix.projfix);
+ #else
+ 		memcpy(ctx->matrix.projfix, ctx->matrix.proj, sizeof(GLfloat[16]));
+ #endif
+@@ -407,7 +434,14 @@
+ 	GL_CHECK(entry->proc.pglLoadIdentity());
+ 	GL_CHECK(entry->proc.pglMatrixMode(GL_PROJECTION));
+ 	GL_CHECK(entry->proc.pglPushMatrix());
+-	GL_CHECK(entry->proc.pglLoadIdentity());
++	if(DX_ZREMAP(ctx))
++	{
++		GL_CHECK(entry->proc.pglLoadMatrixf(&identity_z[0]));
++	}
++	else
++	{
++		GL_CHECK(entry->proc.pglLoadIdentity());
++	}
+ 
+ 	for(tmu = 0; tmu < ctx->tmu_count; tmu++)
+ 	{
+--- a/mesa3d.c
++++ b/mesa3d.c
+@@ -2144,7 +2144,8 @@
+ 			LONG bias = (LONG)state->dwState;
+ 			if(bias)
+ 			{
+-				GLfloat fbias = bias;
++				/* nvmini 3127: a higher D3D z bias is closer to the eye, a higher GL offset farther */
++				GLfloat fbias = -(GLfloat)bias;
+ 				GL_CHECK(entry->proc.pglEnable(GL_POLYGON_OFFSET_FILL));
+ 				GL_CHECK(entry->proc.pglPolygonOffset(fbias, fbias));
+ 			}

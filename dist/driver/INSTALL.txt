@@ -1,5 +1,5 @@
 =====================================================================
-HOW TO USE (build 3126): install the driver, play the game
+HOW TO USE (build 3127): install the driver, play the game
 =====================================================================
 New machine: Display > Settings > Advanced > Adapter > Change > Have Disk > vmdisp9x.inf,
 pick the NVS 140M entry, reboot. The INF sets everything: every OpenGL program and (3116)
@@ -131,6 +131,17 @@ GoldSrc-shaped frame (600 glBegin/glEnd quads over 72 textures, 32 lightmap patc
 The autoexec.cfg in the half-life folder is the SOFTWARE-renderer speed config; on
 the GPU path it is optional (r_dynamic 0 and gl_picmip 1 still cut texture updates
 and texture memory).
+Build 3127 - GTA 3: SUBTITLES STAY IN FRONT OF THE CHARACTERS, CAR TEXTURES RIGHT.
+vmhal3d.dll: copy it to C:\WINDOWS\SYSTEM (in use while Windows runs: safe mode or
+WININIT.INI) and reboot (nvmini.vxd / nvprobe.exe restamped; nvmini.drv, vmhal9x.dll and
+mesa3d.dll unchanged). Checked on the T61: GTA 3's opening cutscene and cars, Half-Life in
+Direct3D, and a depth test that build 3126 fails.
+What changed:
+- Direct3D and OpenGL measure depth differently, and the driver passed Direct3D's depth
+  on unchanged. Anything very close to the camera was not cut off and ended up in front
+  of the game's text. It is converted now (DirectX 7 and later games).
+- The setting games use to lift a detail or decal over the surface under it (z bias)
+  worked backwards. It now works as Direct3D says, in every Direct3D game.
 Build 3126 - GTA 3: NO MORE MULTI-SECOND FREEZES WHILE MOVING, AND QUITTING WORKS.
 nvmini.vxd + vmhal3d.dll: copy both to C:\WINDOWS\SYSTEM (vmhal3d.dll is in use while
 Windows runs: safe mode or WININIT.INI) and reboot (nvprobe.exe restamped; nvmini.drv,

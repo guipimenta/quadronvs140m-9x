@@ -1491,6 +1491,17 @@ C:\nvkick.txt, C:\nvclk.txt.
     Remaining hitches were the T61 disk in PIO (DMACurrentlyUsed=00, 2.3 MB/s, ~70% CPU in
     ring 0; whole-system gaps of 20-56 ms). The user enabled DMA: smooth. Ruled out with
     timers: shader compiles (all during load), shim GPU waits/ioctls, inline vertex push.
+  - 3127 (2026-12-23): GTA 3 cutscene characters covered the subtitles; some car textures
+    looked wrong. vmhal3d-depthrange.patch:
+    1. D3D clips 0 <= z <= w, GL -w <= z <= w; the D3D projection went to GL unchanged, so
+       geometry nearer than the near plane was kept, in front of z = 0 (the 2D text).
+       z' = 2z - w for the projection and for XYZRHW vertices, DX7+ contexts.
+    2. D3DRENDERSTATE_ZBIAS had the wrong sign for glPolygonOffset.
+    tools/zorder.exe (D3D8, reads the pixels back; Wine = all ok) on the T61: 3126 fails 6 of
+    9 (close 3D over 25% of the overlay, z bias reversed), 3127 passes 9. zorder6.exe (DX6)
+    passes 8 of 8 on the T61; under Wine 3 of its cases fail (no depth test there,
+    unexplained). HL D3D c1a0 same as 3121. The user confirmed the cars; the car glitch was
+    never reproduced here, so z bias as its cause is an inference.
 
 ### NEXT: (a) real present for the nouveau screen (wgl_present is a stub guard, so a
 drawn frame never reaches the display) - read the GPU color buffer back via the shim
