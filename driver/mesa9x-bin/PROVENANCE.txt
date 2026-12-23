@@ -66,3 +66,10 @@ fallbacks use the existing transfer code. Build with the project Mesa9x tree
 and tools/remote/build_phase7.sh NEW_DIRECTORY WIN98_EXPORTS release.
 Package NEW_DIRECTORY/mesa3d.dll. The compare and repeat builds are tests.
 SHA-256 bb221d70575f5be67761623d4542d25a3d7ba85d93f6e2d35390ea64dbf695df
+
+Build 3131 adds nv50-bufctx.patch to the 3130 build. Pending buffer
+references join the current list in order and resets skip empty bins.
+The private Mesa shim now reports 3131 in the VxD and shim log line.
+Build with tools/remote/build_phase8.sh NEW_DIRECTORY WIN98_EXPORTS release.
+Package NEW_DIRECTORY/mesa3d.dll. The other modes are for profiling only.
+SHA-256 35caa6b4edafe63f3d813c113ac90e7cfb9b88e727ba6c019b0eb16ddd8c3c4f

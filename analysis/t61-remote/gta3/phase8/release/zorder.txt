@@ -1,0 +1,10 @@
+plain 3D quad beyond the near plane          ok    want r: red 100% green   0% blue   0%
+3D quad in front of the near plane is cut    ok    want b: red   0% green   0% blue 100%
+2D overlay at z 0 covers close 3D (subtitles) ok    want g: red   0% green 100% blue   0%
+3D covers a 2D backdrop at z 1               ok    want r: red 100% green   0% blue   0%
+2D z 0.25 stays in front of 2D z 0.75        ok    want r: red 100% green   0% blue   0%
+z bias 1 lifts a decal over its surface      ok    want g: red   0% green 100% blue   0%
+z bias 4 lifts a decal over its surface      ok    want g: red   0% green 100% blue   0%
+z bias 16 lifts a decal over its surface     ok    want g: red   0% green 100% blue   0%
+a biased surface stays over an unbiased one  ok    want r: red 100% green   0% blue   0%
+PASS: 0 failed

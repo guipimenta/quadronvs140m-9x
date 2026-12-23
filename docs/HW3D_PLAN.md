@@ -1566,6 +1566,12 @@ C:\nvkick.txt, C:\nvclk.txt.
     29.37 to 30.31 FPS on the street, with 441 exact full-frame direct
     comparisons across both games. Keep normal map synchronization and
     the original copy fallback. Reusing a staging BO alone did not help.
+  - Phase 8, [NV50 buffer references and vertex uploads](../analysis/t61-remote/gta3/phase8/README.md).
+    Build 3131 skips empty buffer bin resets and appends the pending list
+    to current in one operation. Two isolated repeats averaged 32.50 to
+    33.00 FPS on the bridge and 30.65 to 31.04 on the street. Pooled 1%
+    lows improved, with some variation between sessions. Keep the vertex
+    threshold at 64, all resource references and normal GPU waits.
 
 ### NEXT: (a) real present for the nouveau screen (wgl_present is a stub guard, so a
 drawn frame never reaches the display) - read the GPU color buffer back via the shim

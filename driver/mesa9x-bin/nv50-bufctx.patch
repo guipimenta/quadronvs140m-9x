@@ -1,0 +1,63 @@
+--- a/driver/vmdisp9x-nv/nvshim.c
++++ b/driver/vmdisp9x-nv/nvshim.c
+@@ -1800,6 +1800,7 @@
+ 	struct nouveau_bufctx base;
+ 	struct nouveau_bufref refs[SHIM_MAXREF];
+ 	uint8_t               bin[SHIM_MAXREF];
++	uint8_t               occupied[256];      /* refs present for each byte-sized bin */
+ 	uint8_t               cur[SHIM_MAXREF];   /* 3118: 0 = on base.pending, 1 = on base.current */
+ 	int                   nref;
+ };
+@@ -2658,10 +2659,17 @@
+ }
+ static void bufctx_validated(struct shim_bufctx *bc)
+ {
+-	int i, moved = 0;
+-	for(i = 0; i < bc->nref; i++)
+-		if(!bc->cur[i]) { bc->cur[i] = 1; moved = 1; }
+-	if(moved) bufctx_relink(bc);
++	struct list_head *c = &bc->base.current, *p = &bc->base.pending;
++	if(p->next == p) return;
++	/* Adds append pending entries. Reset compacts the array in order,
++	 * so pending is always a suffix. Move it to current in one splice.
++	 * Keep the per-entry flags for the next reset and relink. */
++	c->prev->next = p->next;
++	p->next->prev = c->prev;
++	c->prev = p->prev;
++	c->prev->next = c;
++	p->next = p->prev = p;
++	memset(bc->cur, 1, bc->nref);
+ }
+ 
+ static struct nouveau_bufref *bufctx_add(struct shim_bufctx *bc, int bin, struct nouveau_bo *bo,
+@@ -2676,6 +2684,7 @@
+ 	r->bo    = bo;
+ 	r->flags = flags;
+ 	bc->bin[bc->nref] = (uint8_t)bin;
++	bc->occupied[(uint8_t)bin] = 1;
+ 	bc->cur[bc->nref] = 0;
+ 	shim_list_tail(&bc->base.pending, &r->thead);
+ 	bc->nref++;
+@@ -2708,7 +2717,10 @@
+ {
+ 	struct shim_bufctx *b = (struct shim_bufctx *)bc;
+ 	int i, j = 0;
+-	uint64_t t = shim_tsc();
++	uint64_t t;
++	if(!b->occupied[(uint8_t)bin]) return;
++	b->occupied[(uint8_t)bin] = 0;
++	t = shim_tsc();
+ 	for(i = 0; i < b->nref; i++)
+ 	{
+ 		if(b->bin[i] == (uint8_t)bin)
+--- a/driver/vmdisp9x-nv/mesa-compat/nvshim_ioctl.h
++++ b/driver/vmdisp9x-nv/mesa-compat/nvshim_ioctl.h
+@@ -14,7 +14,7 @@
+ /* VxD DeviceIoControl opcodes (vxd_nv.h). */
+ #define OP_NV_PROBE         0x5000  /* 3099: nv_hwinfo_t (29 dwords, vxd_nv.h); [22] = the VxD's NV_BUILD */
+ #define NVSHIM_HWINFO_BUILD 22      /* dword index of nv_hwinfo_t.build                                   */
+-#define NVSHIM_BUILD        3124UL  /* this shim's own build (bump with every nvshim.c change; the        */
++#define NVSHIM_BUILD        3131UL  /* this shim's own build (bump with every nvshim.c change; the        */
+                                     /* standalone nvprobe build uses NV_BUILD from vxd_nv.h instead)      */
+ #define OP_NV_RD32          0x5001  /* 3094: read BAR0 MMIO dwords: in[0]=byte offset, in[1]=count -> out dwords (GRAPH_UNITS 0x1540) */
+ #define OP_NV_SUBMIT      0x5013  /* submit a ring-3 method stream to the channel */

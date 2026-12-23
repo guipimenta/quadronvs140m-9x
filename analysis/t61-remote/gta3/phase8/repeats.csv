@@ -1,0 +1,5 @@
+runs,scene,mode,n,fps,low1,p95,p99,over50
+B+C,bridge_active,original,608,32.4974,22.794,37.2433,41.6291,0
+B+C,bridge_active,bufctx,607,33.0043,23.8638,36.3935,40.7994,0
+B+C,street_active,original,465,30.6509,21.0674,40.8203,46.1154,1
+B+C,street_active,bufctx,465,31.0411,21.4366,40.9167,45.7869,0

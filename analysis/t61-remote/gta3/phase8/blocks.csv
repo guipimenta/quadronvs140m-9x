@@ -1,0 +1,11 @@
+run,scene,mode,blocks,faster,mean_delta_ms,median_delta_ms
+A,bridge_active,bufctx,37,21,-0.0332,-0.2112
+A,bridge_active,upload8,37,20,0.1513,-0.1056
+A,bridge_active,inline256,37,17,-0.2205,0.0899
+A,street_active,bufctx,29,20,-0.8252,-0.9866
+A,street_active,upload8,29,17,-0.1127,-0.3415
+A,street_active,inline256,29,15,-0.1892,-0.1527
+B,bridge_active,bufctx,37,23,-0.4192,-0.4863
+B,street_active,bufctx,29,20,-0.4878,-0.4878
+C,bridge_active,bufctx,37,22,-0.5722,-0.6944
+C,street_active,bufctx,27,20,-0.3737,-0.6284
