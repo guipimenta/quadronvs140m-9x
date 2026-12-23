@@ -1,0 +1,51 @@
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_miptree.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_miptree.c
+@@ -343,6 +343,17 @@
+    pipe_reference_init(&pt->reference, 1);
+    pt->screen = pscreen;
+ 
++#ifdef WIN9X
++   /* The RGB565 readback blit can write straight into a CPU-visible
++    * staging image. Keep the change local to the tested NV50 layout. */
++   if (pt->usage == PIPE_USAGE_STAGING && pt->bind == PIPE_BIND_RENDER_TARGET &&
++       pt->target == PIPE_TEXTURE_2D && pt->format == PIPE_FORMAT_B5G6R5_UNORM &&
++       pt->width0 == 640 && pt->height0 == 480 && pt->depth0 == 1 &&
++       pt->array_size == 1 && !pt->last_level && !pt->nr_samples &&
++       !pt->nr_storage_samples && !pt->flags)
++      pt->bind |= PIPE_BIND_LINEAR | PIPE_BIND_SHARED;
++#endif
++
+    if (pt->bind & PIPE_BIND_LINEAR)
+       pt->flags |= NOUVEAU_RESOURCE_FLAG_LINEAR;
+ 
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_transfer.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_transfer.c
+@@ -420,6 +420,28 @@
+ 
+    size = tx->base.layer_stride;
+ 
++#ifdef WIN9X
++   /* A GART request can fall back to VRAM in nvshim. Check the actual
++    * aperture and layout before skipping the extra M2MF copy. BO_MAP
++    * must still submit pending writes and wait even on an existing map.
++    * tx holds the resource reference through unmap. Its second BO stays
++    * NULL, as there is no temporary allocation to release. */
++   if (res->usage == PIPE_USAGE_STAGING && usage == PIPE_MAP_READ &&
++       res->format == PIPE_FORMAT_B5G6R5_UNORM && res->target == PIPE_TEXTURE_2D &&
++       res->width0 == 640 && res->height0 == 480 && !level &&
++       !box->x && !box->y && !box->z && box->depth == 1 &&
++       box->width == 640 && box->height == 480 &&
++       !mt->ms_x && !mt->ms_y && !mt->level[0].offset &&
++       mt->level[0].pitch == tx->base.stride && mt->base.bo->size >= size &&
++       !nouveau_bo_memtype(mt->base.bo) && mt->base.domain == NOUVEAU_BO_GART &&
++       mt->base.address == mt->base.bo->offset &&
++       mt->base.address >= 0x20000000 && mt->base.address + size <= 0x40000000 &&
++       !BO_MAP(nv50->base.screen, mt->base.bo, NOUVEAU_BO_RD, nv50->base.client)) {
++      *ptransfer = &tx->base;
++      return mt->base.bo->map;
++   }
++#endif
++
+    ret = nouveau_bo_new(dev, NOUVEAU_BO_GART | NOUVEAU_BO_MAP, 0,
+                         size * tx->base.box.depth, NULL, &tx->rect[1].bo);
+    if (ret) {

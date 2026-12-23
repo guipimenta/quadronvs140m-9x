@@ -22,13 +22,13 @@ def edit(path, old, new):
     path.write_text(s.replace(old, new))
 
 
-def instrument_hal(tree):
+def instrument_hal(tree, extra=EXTRA):
     p3.instrument(tree)
     # Scope the experimental Mesa DLL to the test HAL. Do not replace the ICD.
     edit(tree/"mesa3d.c", '#define MESA_LIB_SW_NAME "mesa3d.dll"',
          r'#define MESA_LIB_SW_NAME "C:\\REMOTE\\p4mesa.dll"')
     main = tree/"mesa3d_nuked.c"
-    edit(main, "} p1_row;", f"    DWORD internal[{len(EXTRA)}];\n}} p1_row;")
+    edit(main, "} p1_row;", f"    DWORD internal[{len(extra)}];\n}} p1_row;")
     edit(main, "static void p1_record(", """
 typedef void (__cdecl *p4_read_t)(DWORD *, unsigned);
 static void p1_record(HMODULE module, """)
@@ -38,7 +38,7 @@ static void p1_record(HMODULE module, """)
     edit(tree/"mesa3d_buffer.c", "p1_record(ctx->state.sw,", "p1_record(entry->lib, ctx->state.sw,")
 
 
-def instrument_mesa(tree, drv):
+def instrument_mesa(tree, drv, extra=EXTRA):
     root = tree/"mesa-25.1.x/src"
     nv = root/"gallium/drivers/nouveau"
     vbo = nv/"nv50/nv50_vbo.c"
@@ -50,7 +50,7 @@ def instrument_mesa(tree, drv):
     shim = drv/"nvshim.c"
     header = """
 struct p4_stats {
-    unsigned """ + ", ".join(EXTRA) + """;
+    unsigned """ + ", ".join(extra) + """;
 };
 extern struct p4_stats p4;
 extern unsigned p4_in_draw;

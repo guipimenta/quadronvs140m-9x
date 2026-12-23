@@ -1546,6 +1546,26 @@ C:\nvkick.txt, C:\nvclk.txt.
     without profiling or the Phase 2 vertex experiment. The VxD and
     probe carry the new build number. Replace both DLLs and the VxD
     together. See dist/driver/INSTALL.txt for the upgrade steps.
+  - Phase 5 (2026-12-23), [GTA III readback measurements](../analysis/t61-remote/gta3/phase5/README.md).
+    All 2,516 blocking shim sequence waits occurred in buffer access during
+    color readback. Doubling the early submission threshold from 8K to 16K
+    saved 0.63 ms in submission but cost 0.54 ms more waiting on the bridge.
+    Keep 8K. Profile the outstanding draw work and the final transfer
+    separately before considering any change to buffer synchronization.
+  - Phase 6 (2026-12-23), [separate rendering and readback](../analysis/t61-remote/gta3/phase6/README.md).
+    Using private 3129 Mesa builds on the installed 3127 HAL and 3126 VxD,
+    the bridge and street tests measured 2.04 and 1.70 ms of outstanding
+    rendering, followed by 1.74 and 2.25 ms of framebuffer work. The blit
+    cost about 0.60 ms. A 600 KiB staging transfer shifted from about
+    0.45 to 1.35 ms. Trace buffer placement, reuse and transfer parameters
+    to isolate this change. Keep the original synchronization in production.
+  - Phase 7, [direct NV50 RGB565 readback](../analysis/t61-remote/gta3/phase7/README.md).
+    Build 3130 skips a second 600 KiB GPU copy when a 640x480 staging
+    image is already linear and CPU-accessible. Both active GTA III runs
+    improved. The repeat measured 31.91 to 32.44 FPS on the bridge and
+    29.37 to 30.31 FPS on the street, with 441 exact full-frame direct
+    comparisons across both games. Keep normal map synchronization and
+    the original copy fallback. Reusing a staging BO alone did not help.
 
 ### NEXT: (a) real present for the nouveau screen (wgl_present is a stub guard, so a
 drawn frame never reaches the display) - read the GPU color buffer back via the shim

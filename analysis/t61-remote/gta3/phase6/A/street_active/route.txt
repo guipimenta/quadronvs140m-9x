@@ -1,0 +1,24 @@
+E 0 tick0 1507781
+E 100 down 87 target 100
+E 450 down 68 target 450
+E 1180 up 68 target 1180
+E 1300 down 16 target 1300
+E 2750 down 32 target 2750
+E 2952 up 32 target 2950
+E 4700 down 68 target 4700
+E 5152 up 68 target 5150
+E 6810 up 16 target 6800
+E 8354 down 97 target 8350
+E 8981 up 97 target 8980
+E 9400 down 32 target 9400
+E 9602 up 32 target 9600
+E 10000 down 16 target 10000
+E 12100 down 65 target 12100
+E 12541 up 65 target 12540
+E 14502 up 16 target 14500
+E 15152 up 87 target 15150
+E 15301 down 70 target 15300
+E 15611 up 70 target 15610
+E 17300 down 87 target 17300
+E 18753 up 87 target 18750
+E 19001 end

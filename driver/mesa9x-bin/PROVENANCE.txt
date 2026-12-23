@@ -58,3 +58,11 @@ skips unrelated 3D packets in the range scanner and preserves fence handling.
 Run tools/remote/build_phase4.sh NEW_DIRECTORY WIN98_EXPORTS normal with the
 project Mesa9x build tree. Package mesa/mesa3d.w98me.dll as mesa3d.dll.
 SHA-256 5e5f666833c213d4d912f4bf2b09cd35f828b9d9787523a15ec4525d8096c6d1
+
+Build 3130 adds nv50-readback.patch to the 3129 build. On Win9x the NV50
+driver creates a linear GART staging image for 640x480 RGB565 readback.
+The CPU maps it after the normal synchronization. Other layouts and VRAM
+fallbacks use the existing transfer code. Build with the project Mesa9x tree
+and tools/remote/build_phase7.sh NEW_DIRECTORY WIN98_EXPORTS release.
+Package NEW_DIRECTORY/mesa3d.dll. The compare and repeat builds are tests.
+SHA-256 bb221d70575f5be67761623d4542d25a3d7ba85d93f6e2d35390ea64dbf695df
