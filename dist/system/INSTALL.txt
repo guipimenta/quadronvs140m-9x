@@ -1,0 +1,44 @@
+NVmini v3134 - System-wide 3D update for Windows 98 SE
+ThinkPad T61 with NVIDIA Quadro NVS 140M (G86)
+
+This update supplies mesa3d.dll and vmhal3d.dll for a working NVmini
+installation. For a new system, first install the full v3132 package.
+https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3132
+
+The T61 test machine used the 3126 VxD. Keep your existing VxD, display
+driver, vmhal9x.dll and registry settings. The Mesa shim reports 3134.
+The Direct3D HAL is the same binary that shipped in the v3133 GTA III
+update. Programs using these system DLLs will now share the update.
+
+Installation
+
+1. Extract the ZIP to a temporary folder. Close games and 3D programs.
+2. Back up mesa3d.dll and vmhal3d.dll from C:\WINDOWS\SYSTEM to a new
+   folder outside the Windows and game directories. If Windows is
+   installed elsewhere, use its SYSTEM directory throughout.
+3. Copy both DLLs from this update into C:\WINDOWS\SYSTEM. If a file
+   is in use, restart into Safe Mode and copy both DLLs there. Finish
+   copying the pair before running any 3D programs.
+4. If you installed the v3133 GTA III update, move its two DLLs from
+   the folder containing gta3.exe to a separate backup folder. Local
+   copies take precedence over the system files. Leave unrelated game
+   files and third-party wrappers in place.
+5. Restart Windows normally if you used Safe Mode or a program still
+   has the old DLLs loaded. Otherwise, launch the game normally.
+
+Verification and rollback
+
+Check the new session in C:\NVSHIM.LOG for the line containing
+"vxd build / shim build". The second number should be 00000c3e (3134).
+SHA256.TXT lists the SHA-256 hashes of both DLLs.
+
+To undo the update, close 3D programs and restore both original system
+DLLs from step 2. Use Safe Mode if needed. To restore the previous GTA III
+override, put its two files from step 4 back beside gta3.exe.
+
+Results and limitations
+
+The same Direct3D 8 texture test reserved 24 MiB of graphics system
+memory with v3134 versus 164 MiB with v3133. Other games and workloads
+may differ. The system update does not change the memory cap. Further
+long gameplay tests across island transitions are useful.

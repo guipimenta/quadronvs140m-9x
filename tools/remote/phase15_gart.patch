@@ -1,0 +1,86 @@
+--- a/nvshim.c
++++ b/nvshim.c
+@@ -1100,7 +1100,7 @@
+  * the top-most block when freed) and Mesa crashed on the failed allocation.
+  * First-fit over an address-sorted free list; frees coalesce with neighbours.
+  * Granularity 256 bytes; tiled BOs (config.nv50.tile_mode) are aligned to the
+- * 64 KiB VM page like nouveau does, everything else to the caller's align. */
++ * native VM page (64 KiB for VRAM, 4 KiB for small GART colors). */
+ #define HEAP_MAXFREE 4096   /* 3112: was 1024 - a level's worth of textures leaves thousands of holes */
+ #define HEAP_SMALL   0x40000 /* 3112: BOs below 256 KiB are carved from the top of their free block */
+ /* 3115: the allocator serves two heaps - VRAM (regions fixed at init, the
+@@ -1417,7 +1417,13 @@
+ 	nv_gart_alloc_t ga; DWORD ret = 0; uint32_t slab = NVSHIM_GART_SLAB, pages;
+ 	if(g_gart_dead || g_ngslab >= NVSHIM_GART_MAXSLAB) return 0;
+ 	if(need > slab) slab = (need + 0xffffUL) & ~0xffffUL;
+-	if(g_gart_total + slab > shim_gart_cap()) { NVLOG2("gart: cap reached total/need", g_gart_total, need); return 0; }
++	if(g_gart_total + slab > shim_gart_cap())
++	{	/* A single failed upload can cause thousands of retries on redraw.
++		 * Sample these just like the heap-full messages below. */
++		static uint32_t denied = 0;
++		if((denied++ & 255) == 0) NVLOG3("gart: cap reached total/need/count", g_gart_total, need, denied);
++		return 0;
++	}
+ 	if(!nvshim_open()) return 0;
+ 	pages = slab >> 12;
+ 	memset(&ga, 0, sizeof(ga));
+@@ -1532,7 +1538,7 @@
+ 	uint32_t vm;          /* 3115: GPU VM address = the registry key (VRAM: phys + 1 GiB; GART: 512 MiB + offset) */
+ 	uint8_t *gart;        /* 3115: CPU address of a GART BO's memory (NULL = VRAM-backed) */
+ 	uint32_t shadow_sz;   /* bytes backing base.map, 0 until first map */
+-	uint32_t asize;       /* bytes actually allocated (tiled: rounded to 64 KiB) */
++	uint32_t asize;       /* bytes actually allocated (tiled: whole storage-kind pages) */
+ 	uint32_t kind;        /* 3091: PTE storage kind set for this BO (0 = linear) */
+ 	uint8_t *clean;       /* 3092: copy of the shadow as last flushed/refreshed (dirty diffing) */
+ 	int      external;    /* 3092: wraps memory that is not ours (the scanout front buffer) */
+@@ -2185,11 +2191,26 @@
+ }
+ 
+ /* ========================= buffer objects ============================= */
++/* nv50_miptree_create has already padded the complete image and mip chain.
++ * Preserve the original request before rounding it for the VRAM heap/cache.
++ * Only normal small color surfaces falling back to GART can use this path:
++ * the G86 stores their kind in independent 4 KiB PTEs there. Never share a
++ * page with another BO or relax a caller's stronger alignment. */
++static uint32_t shim_small_gart_color(uint32_t flags, uint32_t align, uint64_t size,
++                                     const union nouveau_bo_config *config)
++{
++	if(flags != (NOUVEAU_BO_VRAM | NOUVEAU_BO_NOSNOOP) || align != 0x1000 ||
++	   !config || config->nv50.memtype != 0x70 || !size || size > 0xf000)
++		return 0;
++	return ((uint32_t)size + 0xfffu) & ~0xfffu;
++}
++
+ int nouveau_bo_new(struct nouveau_device *dev, uint32_t flags, uint32_t align,
+                    uint64_t size, union nouveau_bo_config *config, struct nouveau_bo **pbo)
+ {
+ 	struct shim_bo *b;
+ 	uint32_t phys = 0, gvm = 0;
++	const uint32_t small = shim_small_gart_color(flags, align, size, config);
+ 	uint8_t *gptr = NULL;
+ 	int tiled, want_gart, gart_on, zretry = 0;
+ 	uint64_t t = shim_tsc();
+@@ -2203,7 +2224,7 @@
+ 	 * for everything, as before. */
+ 	want_gart = (flags & NOUVEAU_BO_GART) && !(flags & NOUVEAU_BO_VRAM);
+ 	gart_on   = shim_gart_cap() != 0 && !g_gart_dead;
+-	/* 3091: a tiled surface (tile_mode / memtype set) gets whole 64 KiB pages
++	/* 3091: in VRAM, a tiled surface gets whole 64 KiB pages
+ 	 * of its own, because its pages carry a storage kind in the PTEs. */
+ 	tiled = (config && (config->nv50.tile_mode || config->nv50.memtype)) ? 1 : 0;
+ 	if(tiled)
+@@ -2274,7 +2295,13 @@
+ 	}
+ 	if(!phys && gart_on)
+ 	{
+-		gvm = gart_alloc((uint32_t)size, align, &gptr);
++		gvm = gart_alloc(small ? small : (uint32_t)size, small ? 0x1000 : align, &gptr);
++		if(gvm && small)
++		{	/* Commit only on success. Zombie retries still start in VRAM. */
++			static uint32_t packed = 0;
++			size = small;
++			if((packed++ & 255) == 0) NVLOG3("gart: small color count/bytes/vm", packed, small, gvm);
++		}
+ 		if(!gvm && want_gart)   /* GART exhausted: VRAM, as every BO was before 3115 */
+ 			phys = heap_alloc((uint32_t)size, align, tiled && shim_kind_wants_hi(config->nv50.memtype & 0x7f),
+ 			                  shim_kind_class(tiled ? (config->nv50.memtype & 0x7f) : 0));

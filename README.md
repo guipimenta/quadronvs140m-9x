@@ -48,9 +48,15 @@ documentation as hardware references.
     submits with fences, a GART command ring, faster locks in Mesa.
   - 3124: Soldier of Fortune's opening cutscene no longer freezes Windows (the GPU
     TLB flush done nouveau's G84 way).
+- **System-wide 3D update** · [v3134](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3134)
+  reduces memory reserved for small textures that spill out of VRAM.
+  In the same Direct3D 8 test on the T61, peak reserved system memory
+  fell from 164 MiB to 24 MiB. See the [test results](analysis/t61-remote/gta3/phase15/README.md)
+  and [installation and rollback instructions](dist/system/INSTALL.txt).
+  Move the two v3133 overrides out of the GTA III folder to use the system DLLs.
 - **Full driver** · [v3132](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3132)
   includes the system driver and installation instructions for a new setup.
-- **GTA III update** · [v3133](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3133)
+- **Earlier GTA III update** · [v3133](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3133)
   installs two DLLs beside `gta3.exe`. The T61 averaged 46.77 FPS on the
   bridge and 43.28 FPS on the street at 640×480×16 in two active runs.
   See [installation and rollback](dist/gta3/INSTALL.txt) and
