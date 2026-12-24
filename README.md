@@ -48,9 +48,13 @@ documentation as hardware references.
     submits with fences, a GART command ring, faster locks in Mesa.
   - 3124: Soldier of Fortune's opening cutscene no longer freezes Windows (the GPU
     TLB flush done nouveau's G84 way).
-- **Download:** the [Releases](https://github.com/guipimenta/quadronvs140m-9x/releases)
-  page has the packaged driver (`nvmini-<build>.zip`); `INSTALL.txt` inside says
-  how to install or update it.
+- **Full driver** · [v3132](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3132)
+  includes the system driver and installation instructions for a new setup.
+- **GTA III update** · [v3133](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3133)
+  installs two DLLs beside `gta3.exe`. The T61 averaged 46.77 FPS on the
+  bridge and 43.28 FPS on the street at 640×480×16 in two active runs.
+  See [installation and rollback](dist/gta3/INSTALL.txt) and
+  [test results and limitations](analysis/t61-remote/gta3/phase14/README.md).
 - **Next:** OpenGL is now CPU-bound (Mesa's immediate-mode path plus the game,
   about 16 ms a frame in Soldier of Fortune's fight); Half-Life's OpenGL renderer
   is due a recheck on the latest builds.

@@ -109,6 +109,10 @@ static void check_arrays(IDirect3DTexture8 *red)
 static void indexed_stream(IDirect3DTexture8 *, int);
 #endif
 
+#ifdef NV_SAMPLER_TEST
+static void sampler_test(int);
+#endif
+
 int main(void)
 {
     WNDCLASSA wc={0};
@@ -149,6 +153,9 @@ int main(void)
         IDirect3DTexture8 *white = solid(0xffff);
         indexed_stream(white, pass);
         IDirect3DTexture8_Release(white);
+#endif
+#ifdef NV_SAMPLER_TEST
+        sampler_test(pass);
 #endif
         BIND(0,NULL); IDirect3DTexture8_Release(g); IDirect3DTexture8_Release(r);
         IDirect3DSurface8_Release(copy); IDirect3DDevice8_Release(dev);

@@ -1,0 +1,221 @@
+--- a/mesa3d.h
++++ b/mesa3d.h
+@@ -524,5 +524,6 @@
+ 	GLenum client_unit;
+ 	DWORD  fast_cs;      /* client arrays enabled in this GL context, MESA_FA_* bits */
+-	GLenum fast_cm;      /* GL_COLOR_MATERIAL mode on for the current fast draw, 0 = off */
++	GLenum fast_cm;      /* active GL_COLOR_MATERIAL mode, 0 = off */
++	BOOL fast_default_normal;
+ 	GLenum fast_cm_mode; /* last glColorMaterial mode set */
+ } mesa3d_ctx_t;
+@@ -659,4 +660,5 @@
+ //NUKED_LOCAL void MesaReloadTexture(mesa3d_texture_t *tex, int tmu);
+ //NUKED_LOCAL void MesaDestroyTexture(mesa3d_texture_t *tex, BOOL ctx_cleanup, surface_id surface_delete);
++NUKED_LOCAL void MesaEndArrayRun(mesa3d_ctx_t *ctx);
+ NUKED_LOCAL void MesaApplyTransform(mesa3d_ctx_t *ctx, DWORD changes);
+ NUKED_LOCAL void MesaApplyViewport(mesa3d_ctx_t *ctx, GLint x, GLint y, GLint w, GLint h, BOOL stateset);
+--- a/mesa3d.c
++++ b/mesa3d.c
+@@ -1229,6 +1229,25 @@
+ 
+ 
++/* End a run before a material write, an immediate vertex, or a
++ * scene/command boundary. No GL state is shared between contexts. */
++NUKED_LOCAL void MesaEndArrayRun(mesa3d_ctx_t *ctx)
++{
++	if(ctx->fast_cm)
++	{
++		ctx->entry->proc.pglDisable(GL_COLOR_MATERIAL);
++		ctx->fast_cm = 0;
++	}
++	ctx->fast_default_normal = FALSE;
++}
++
++static void MesaImmediateBegin(mesa3d_ctx_t *ctx, GLenum primitive)
++{
++	MesaEndArrayRun(ctx);
++	ctx->entry->proc.pglBegin(primitive);
++}
++
+ NUKED_LOCAL void MesaApplyMaterial(mesa3d_ctx_t *ctx)
+ {
++	MesaEndArrayRun(ctx);
+ 	mesa3d_entry_t *entry = ctx->entry;
+ 
+@@ -4074,5 +4093,5 @@
+ 	{
+ 		TOPIC("GL", "glBegin(%d)", gl_ptype);
+-		entry->proc.pglBegin(gl_ptype);
++		MesaImmediateBegin(ctx, gl_ptype);
+ 		switch(vtype)
+ 		{
+@@ -4126,5 +4145,5 @@
+ 		case D3DOP_POINT:
+ 			LPD3DPOINT point = (LPD3DPOINT)prim;
+-			entry->proc.pglBegin(GL_POINTS);
++			MesaImmediateBegin(ctx, GL_POINTS);
+ 			for(i = 0; i < point->wCount; i++)
+ 			{
+@@ -4137,5 +4156,5 @@
+ 		case D3DOP_LINE:
+ 			LPD3DSPAN span = (LPD3DSPAN)prim;
+-			entry->proc.pglBegin(GL_LINES);
++			MesaImmediateBegin(ctx, GL_LINES);
+ 			for(i = 0; i < span->wCount; i++)
+ 			{
+@@ -4146,5 +4165,5 @@
+ 		case D3DOP_TRIANGLE:
+ 			LPD3DTRIANGLE triPtr = (LPD3DTRIANGLE)prim;
+-			entry->proc.pglBegin(GL_TRIANGLES);
++			MesaImmediateBegin(ctx, GL_TRIANGLES);
+ 			MesaDrawTLVertex(ctx, &vertex[triPtr->v1]);
+ 			MesaDrawTLVertex(ctx, &vertex[triPtr->v2]);
+@@ -4172,5 +4191,5 @@
+ 	{
+ 		TOPIC("GL", "glBegin(%d)", gl_ptype);
+-		entry->proc.pglBegin(gl_ptype);
++		MesaImmediateBegin(ctx, gl_ptype);
+ 
+ 		switch(vtype)
+@@ -4342,4 +4361,5 @@
+ NUKED_LOCAL void MesaSceneBegin(mesa3d_ctx_t *ctx)
+ {
++	MesaEndArrayRun(ctx);
+ 	memset(ctx->surface_info, 0, sizeof(ctx->surface_info));
+ 	memset(ctx->sampler_images, 0, sizeof(ctx->sampler_images));
+@@ -4360,4 +4380,5 @@
+ NUKED_LOCAL void MesaSceneEnd(mesa3d_ctx_t *ctx)
+ {
++	MesaEndArrayRun(ctx);
+ 	ctx->surface_active = FALSE;
+ 	BOOL is_visible = MesaBackbufferIsFront(ctx);
+--- a/mesa3d_draw.c
++++ b/mesa3d_draw.c
+@@ -984,4 +984,9 @@
+ 	}
+ 
++	/* At this point all fallback checks have passed. A constant
++	 * color or a new tracking mode must see tracking disabled first. */
++	if(ctx->fast_cm && ctx->fast_cm != cm)
++		MesaEndArrayRun(ctx);
++
+ 	int components = ctx->state.vertex.type.xyzw == MESA_VDT_FLOAT3 ? 3 : 4;
+ 	if(MesaArrayChanged(&ctx->array_pos, fa->xyzw, fa->xyzw_stride, components))
+@@ -992,8 +997,11 @@
+ 	{
+ 		MesaFastClient(entry, ctx, MESA_FA_NORMAL, GL_NORMAL_ARRAY, FALSE);
+-		entry->proc.pglNormal3f(0.0f, 0.0f, 1.0f);
++		if(!ctx->fast_default_normal)
++			entry->proc.pglNormal3f(0.0f, 0.0f, 1.0f);
++		ctx->fast_default_normal = TRUE;
+ 	}
+ 	else
+ 	{
++		ctx->fast_default_normal = FALSE;
+ 		if(MesaArrayChanged(&ctx->array_normal, fa->normal, fa->normal_stride, 3))
+ 			entry->proc.pglNormalPointer(GL_FLOAT, fa->normal_stride, fa->normal);
+@@ -1049,7 +1057,7 @@
+ 	}
+ 
+-	/* while GL_COLOR_MATERIAL is on, Mesa ignores glMaterial for the tracked params,
+-	   so it is on only around the draw itself (FAST_DRAW_END) */
+-	if(cm)
++	/* Avoid marking the fixed-function program and light constants dirty
++	 * on each draw that still uses exactly the same color array mode. */
++	if(cm && !ctx->fast_cm)
+ 	{
+ 		if(ctx->fast_cm_mode != cm)
+@@ -1095,5 +1103,5 @@
+ }
+ 
+-#define FAST_DRAW_END if(ctx->fast_cm){ entry->proc.pglDisable(GL_COLOR_MATERIAL); }
++#define FAST_DRAW_END if(!ctx->surface_active || ctx->dxif != MESA_CTX_IF_DX8){ MesaEndArrayRun(ctx); }
+ 
+ #define FAST_DRAW_ARRAYS(_first) \
+@@ -1118,5 +1126,5 @@
+ 		case GL_TRIANGLES: \
+ 			MesaReverseCull(ctx); \
+-			entry->proc.pglBegin(GL_TRIANGLES); \
++			MesaImmediateBegin(ctx, GL_TRIANGLES); \
+ 			for(i = 0; i < cnt-2; i += 3){ \
+ 				VERTEX_GET(start+i+2); \
+@@ -1129,5 +1137,5 @@
+ 		case GL_TRIANGLE_FAN: \
+ 			if(cnt >= 3){ \
+-				entry->proc.pglBegin(GL_TRIANGLE_FAN); \
++				MesaImmediateBegin(ctx, GL_TRIANGLE_FAN); \
+ 				for(i = 0; i < cnt; i++){ \
+ 					VERTEX_GET(start+i); \
+@@ -1138,5 +1146,5 @@
+ 		case GL_TRIANGLE_STRIP: \
+ 			if(cnt >= 3){ \
+-				entry->proc.pglBegin(GL_TRIANGLE_STRIP); \
++				MesaImmediateBegin(ctx, GL_TRIANGLE_STRIP); \
+ 				for(i = 0; i < cnt; i++){ \
+ 					VERTEX_GET(start+i); \
+@@ -1146,5 +1154,5 @@
+ 			break; \
+ 		default: \
+-			entry->proc.pglBegin(gltype); \
++			MesaImmediateBegin(ctx, gltype); \
+ 			for(i = 0; i < cnt; i++){ \
+ 				VERTEX_GET(start+i); \
+--- a/mesa3d_draw6.c
++++ b/mesa3d_draw6.c
+@@ -747,5 +747,5 @@
+ 					TOPIC("DRAW", "DRAW - D3DDP2OP_INDEXEDLINELIST, primitives = %d, vertices = %d", inst->wPrimitiveCount, inst->wPrimitiveCount*2);
+ 					RENDER_BEGIN(fvf);
+-					entry->proc.pglBegin(GL_LINES);
++					MesaImmediateBegin(ctx, GL_LINES);
+ 					for(i = 0; i < inst->wPrimitiveCount; i++)
+ 					{
+@@ -799,5 +799,5 @@
+ 
+ 					RENDER_BEGIN(fvf);
+-					entry->proc.pglBegin(GL_LINE_STRIP);
++					MesaImmediateBegin(ctx, GL_LINE_STRIP);
+ 					for(i = 0; i < inst->wPrimitiveCount+1; i++)
+ 					{
+@@ -843,5 +843,5 @@
+ 					RENDER_BEGIN(fvf);
+ 					MesaReverseCull(ctx);
+-					entry->proc.pglBegin(GL_TRIANGLES);
++					MesaImmediateBegin(ctx, GL_TRIANGLES);
+ 					for(i = 0; i < inst->wPrimitiveCount; i++)
+ 					{
+@@ -910,5 +910,5 @@
+ 					if(count >= 3)
+ 					{
+-						entry->proc.pglBegin(GL_TRIANGLE_STRIP);
++						MesaImmediateBegin(ctx, GL_TRIANGLE_STRIP);
+ 						for(i = 0; i < count; i++)
+ 						{
+@@ -940,5 +940,5 @@
+ 
+ 					RENDER_BEGIN(fvf);
+-					entry->proc.pglBegin(GL_TRIANGLE_FAN);
++					MesaImmediateBegin(ctx, GL_TRIANGLE_FAN);
+ 					MesaVertexBuffer(entry, ctx, vertices, base+pos[0], ctx->state.vertex.stride);
+ 					for(i = 0; i < inst->wPrimitiveCount+2; i++)
+@@ -983,5 +983,5 @@
+ 					RENDER_BEGIN(fvf);
+ 					MesaReverseCull(ctx);
+-					entry->proc.pglBegin(GL_TRIANGLES);
++					MesaImmediateBegin(ctx, GL_TRIANGLES);
+ 					for(i = 0; i < inst->wPrimitiveCount; i++)
+ 					{
+@@ -1041,5 +1041,5 @@
+ 
+ 					RENDER_BEGIN(fvf);
+-					entry->proc.pglBegin(GL_LINES);
++					MesaImmediateBegin(ctx, GL_LINES);
+ 					for(i = 0; i < inst->wPrimitiveCount; i++)
+ 					{
+--- a/d3dhal.c
++++ b/d3dhal.c
+@@ -343,4 +343,5 @@
+ 		MesaShadeApply(ctx);
+ 		rc = MesaDraw6(ctx, cmdBufferStart, cmdBufferEnd, vertices, UMVertices, pd->dwVertexType, &pd->dwErrorOffset, RStates, pd->dwVertexLength);
++		MesaEndArrayRun(ctx);
+ 		ctx->state.shade_uniform = FALSE;
+ 		MesaShadeApply(ctx);

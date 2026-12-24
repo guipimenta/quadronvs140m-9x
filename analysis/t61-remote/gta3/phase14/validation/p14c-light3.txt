@@ -1,0 +1,45 @@
+ok first want=f800 last=f800 wrong=0
+ok new binding want=07e0 last=07e0 wrong=0
+ok sampler only want=07e0 last=07e0 wrong=0
+ok diffuse want=001f last=001f wrong=0
+ok factor red want=f800 last=f800 wrong=0
+ok factor green want=07e0 last=07e0 wrong=0
+ok return to red want=f800 last=f800 wrong=0
+ok stage one want=07e0 last=07e0 wrong=0
+ok stage zero again want=f800 last=f800 wrong=0
+light 0 0 0 7210 1193180
+light 0 1 1 12501 1193180
+light 0 2 0 7173 1193180
+light 0 3 1 12181 1193180
+light 0 4 0 7183 1193180
+light 0 5 1 12147 1193180
+light 0 6 0 7266 1193180
+light 0 7 1 12193 1193180
+light 0 8 0 7222 1193180
+light 0 9 1 12165 1193180
+light 0 10 0 7235 1193180
+light 0 11 1 12173 1193180
+ok first want=f800 last=f800 wrong=0
+ok new binding want=07e0 last=07e0 wrong=0
+ok sampler only want=07e0 last=07e0 wrong=0
+ok diffuse want=001f last=001f wrong=0
+ok factor red want=f800 last=f800 wrong=0
+ok factor green want=07e0 last=07e0 wrong=0
+ok return to red want=f800 last=f800 wrong=0
+ok stage one want=07e0 last=07e0 wrong=0
+ok stage zero again want=f800 last=f800 wrong=0
+light 1 0 1 11977 1193180
+light 1 1 0 7068 1193180
+light 1 2 1 11928 1193180
+light 1 3 0 7241 1193180
+light 1 4 1 11934 1193180
+light 1 5 0 7105 1193180
+light 1 6 1 11944 1193180
+light 1 7 0 7107 1193180
+light 1 8 1 11919 1193180
+light 1 9 0 7095 1193180
+light 1 10 1 11894 1193180
+light 1 11 0 7139 1193180
+PASS: 0 failures
+
+exit code 0

@@ -5,6 +5,9 @@
 #define main t61util_main
 #include "t61util.c"
 #undef main
+#ifdef T61_BLIT_STATS
+#include "phase11_blits.h"
+#endif
 
 struct event { DWORD ms; BYTE key; int pressed; };
 #define HOLD(ms,vk,duration) {ms,vk,1},{(ms)+(duration),vk,0}
@@ -50,6 +53,9 @@ static int send_control(BYTE key,int down)
 
 static void until(DWORD base,DWORD ms)
 {
+#ifdef T61_BLIT_STATS
+    poll_blits(base,ms);
+#endif
     while(GetTickCount()-base < ms) Sleep(1);
 }
 
@@ -75,7 +81,12 @@ int main(int argc,char **argv)
     if(GetForegroundWindow()!=game) SetForegroundWindow(game);
     Sleep(400);
     if(GetForegroundWindow()!=game)return 4;
+#ifdef T61_BLIT_STATS
+    if(!open_blits())return 8;
+    log=fopen("p11route.txt","wb");
+#else
     log=fopen("p2route.txt","wb");
+#endif
     if(!log)return 6;
     timeBeginPeriod(1);
     start=GetTickCount();
@@ -98,6 +109,9 @@ int main(int argc,char **argv)
                 events[i].key,events[i].ms);
     fprintf(log,"E %lu end\n",GetTickCount()-start);
     fclose(log);
+#ifdef T61_BLIT_STATS
+    if(!save_blits())return 9;
+#endif
     Sleep(5500);
     return 0;
 }

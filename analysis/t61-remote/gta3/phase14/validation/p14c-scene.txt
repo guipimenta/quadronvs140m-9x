@@ -1,0 +1,27 @@
+ok first want=f800 last=f800 wrong=0
+ok new binding want=07e0 last=07e0 wrong=0
+ok sampler only want=07e0 last=07e0 wrong=0
+ok diffuse want=001f last=001f wrong=0
+ok factor red want=f800 last=f800 wrong=0
+ok factor green want=07e0 last=07e0 wrong=0
+ok return to red want=f800 last=f800 wrong=0
+ok stage one want=07e0 last=07e0 wrong=0
+ok stage zero again want=f800 last=f800 wrong=0
+ok device=0 frame=0 tiles=768 wrong=0
+ok device=0 frame=1 tiles=768 wrong=0
+ok device=0 frame=2 tiles=768 wrong=0
+ok first want=f800 last=f800 wrong=0
+ok new binding want=07e0 last=07e0 wrong=0
+ok sampler only want=07e0 last=07e0 wrong=0
+ok diffuse want=001f last=001f wrong=0
+ok factor red want=f800 last=f800 wrong=0
+ok factor green want=07e0 last=07e0 wrong=0
+ok return to red want=f800 last=f800 wrong=0
+ok stage one want=07e0 last=07e0 wrong=0
+ok stage zero again want=f800 last=f800 wrong=0
+ok device=1 frame=0 tiles=768 wrong=0
+ok device=1 frame=1 tiles=768 wrong=0
+ok device=1 frame=2 tiles=768 wrong=0
+PASS: 0 failures
+
+exit code 0

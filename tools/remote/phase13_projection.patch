@@ -1,0 +1,77 @@
+--- a/mesa3d.h
++++ b/mesa3d.h
+@@ -641,5 +641,5 @@
+ #endif
+ 
+-NUKED_LOCAL mesa3d_ctx_t *MesaCreateCtx(mesa3d_entry_t *entry, DWORD dds_sid, DWORD ddz_sid);
++NUKED_LOCAL mesa3d_ctx_t *MesaCreateCtx(mesa3d_entry_t *entry, DWORD dds_sid, DWORD ddz_sid, DWORD dxif);
+ NUKED_LOCAL void MesaDestroyCtx(mesa3d_ctx_t *ctx, BOOL roll);
+ NUKED_LOCAL void MesaDestroyAllCtx(mesa3d_entry_t *entry);
+--- a/mesa3d.c
++++ b/mesa3d.c
+@@ -372,5 +372,5 @@
+ }
+ 
+-NUKED_LOCAL mesa3d_ctx_t *MesaCreateCtx(mesa3d_entry_t *entry, DWORD dds_sid, DWORD ddz_sid)
++NUKED_LOCAL mesa3d_ctx_t *MesaCreateCtx(mesa3d_entry_t *entry, DWORD dds_sid, DWORD ddz_sid, DWORD dxif)
+ {
+ 	TRACE_ENTRY
+@@ -409,4 +409,5 @@
+ 
+ 		ctx->id = ctx_id;
++		ctx->dxif = dxif;
+ 		ctx->fbo = &ctx->fbo_swap[0];
+ 
+@@ -904,4 +905,8 @@
+ 	MesaIdentity(ctx->matrix.view);
+ 	MesaIdentity(ctx->matrix.proj);
++	/* D3D identity still needs the framebuffer Y and clip Z conversion.
++	 * An explicit identity can be elided by the projection state cache. */
++	if(ctx->dxif >= MESA_CTX_IF_DX7)
++		MesaApplyTransform(ctx, MESA_TF_PROJECTION);
+ 
+ 	//MesaIdentity(ctx->matrix.modelview);
+--- a/d3dhal.c
++++ b/d3dhal.c
+@@ -603,5 +603,5 @@
+ 			if(dds_sid)
+ 			{
+-				ctx = MesaCreateCtx(entry, dds_sid,  ddz_sid);
++				ctx = MesaCreateCtx(entry, dds_sid, ddz_sid, pccd->dwhContext);
+ 				TRACE("ContextCreate32 lpDDLcl=%X", pccd->lpDDLcl);
+ 			}
+@@ -626,5 +626,5 @@
+ 			if(dds_sid)
+ 			{
+-				ctx = MesaCreateCtx(entry, dds_sid, ddz_sid);
++				ctx = MesaCreateCtx(entry, dds_sid, ddz_sid, pccd->dwhContext);
+ 			}
+ 		}
+@@ -634,9 +634,6 @@
+ 			//SurfaceAttachCtx(ctx);
+ 			// Return to the runtime the D3D context id that will be used to
+-			// identify calls for this context from now on. Store prev value
+-			// since that tells us which API are we being called from
+-			// (5=DX9, 4=DX8, 3=DX7, 2=DX6, 1=DX5, 0=DX3)
+-			ctx->dxif = pccd->dwhContext; // in: DX API version
+-			
++			// identify calls for this context. MesaCreateCtx already saved
++			// the incoming API version for projection initialization.
+ 			pccd->dwhContext = ctx->id;
+ 			pccd->ddrval = DD_OK;
+--- a/mesa3d_test.c
++++ b/mesa3d_test.c
+@@ -79,5 +79,5 @@
+ 		if(!loadonly)
+ 		{
+-			ctx_ptr = MesaCreateCtx(full_entry, 0, 0);
++			ctx_ptr = MesaCreateCtx(full_entry, 0, 0, 0);
+ 			if(!ctx_ptr)
+ 			{
+@@ -120,5 +120,5 @@
+ 			if(!loadonly)
+ 			{
+-				ctx_ptr = MesaCreateCtx(full_entry, 0, 0);
++				ctx_ptr = MesaCreateCtx(full_entry, 0, 0, 0);
+ 				if(!ctx_ptr)
+ 				{

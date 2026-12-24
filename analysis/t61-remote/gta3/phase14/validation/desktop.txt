@@ -1,0 +1,5 @@
+GTA exited. System HAL, Mesa, VxD, save, settings and staging verified.
+T61 agent reachable
+memory   511 MB total, 319 MB free
+screen   1024x768, 32 bpp
+No test files from this phase remain in staging.

@@ -1,0 +1,75 @@
+--- a/mesa/main/state.c
++++ b/mesa/main/state.c
+@@ -192,7 +192,7 @@
+  * or fragment program is being used.
+  */
+ static GLbitfield
+-update_program(struct gl_context *ctx)
++update_program(struct gl_context *ctx, bool texture_only)
+ {
+    struct gl_program *vsProg =
+       ctx->_Shader->CurrentProgram[MESA_SHADER_VERTEX];
+@@ -260,6 +260,18 @@
+                               _mesa_get_fixed_func_fragment_program(ctx));
+       _mesa_reference_program(ctx, &ctx->FragmentProgram._TexEnvProgram,
+                               ctx->FragmentProgram._Current);
++#ifdef WIN9X
++      /* Test the actual resolved fragment program, not a guess based on
++       * format. Only texture objects changed among program selection
++       * flags. The same fragment inputs still drive the same FF vertex
++       * program. Constants and driver state are updated by the caller. */
++      if (texture_only && prevFP && prevFP == ctx->FragmentProgram._Current &&
++          prevVP && prevVP == ctx->VertexProgram._TnlProgram &&
++          ctx->VertexProgram._UsesTnlProgram &&
++          !vsProg && !gsProg && !tesProg && !tcsProg && !csProg &&
++          !prevGP && !prevTEP && !prevTCP && !prevCP)
++         return 0;
++#endif
+    }
+ 
+    /* Examine vertex program after fragment program as
+@@ -557,7 +569,10 @@
+           * this call may generate/bind a new program.  If so, we need to
+           * propogate the _NEW_PROGRAM flag to the driver.
+           */
+-         new_prog_state |= update_program(ctx);
++         /* The normal texture update marks FF vertex and fragment
++          * state if the enabled units, texgen or matrix mask changed. */
++         new_prog_state |= update_program(ctx,
++            (new_state & prog_flags) == _NEW_TEXTURE_OBJECT);
+       }
+    } else {
+       /* GL Core and GLES 2/3 contexts */
+@@ -565,7 +580,7 @@
+          _mesa_update_texture_state(ctx);
+ 
+       if (new_state & _NEW_PROGRAM)
+-         update_program(ctx);
++         update_program(ctx, false);
+    }
+ 
+  out:
+--- a/gallium/drivers/nouveau/nv50/nv50_vbo.c
++++ b/gallium/drivers/nouveau/nv50/nv50_vbo.c
+@@ -370,6 +370,21 @@
+    unsigned i;
+    const unsigned n = MAX2(vertex->num_elements, nv50->state.num_vtxelts);
+ 
++#ifdef WIN9X
++   /* Inline packets carry their data with the draw. A new set of user
++    * addresses alone changes neither the format nor disabled fetch units.
++    * A context switch marks the vertex state dirty. Never skip that case
++    * or a switch to or from buffer fetch. */
++   if (nv50->vbo_fifo && nv50->vbo_push_hint &&
++       !(nv50->dirty_3d & NV50_NEW_3D_VERTEX) &&
++       !vertex->need_conversion && !vertex->instance_bufs &&
++       !nv50->vbo_constant && nv50->num_vtxbufs > 0 &&
++       nv50->num_vtxbufs < 32 &&
++       nv50->vbo_user == (1u << nv50->num_vtxbufs) - 1 &&
++       vertex->num_elements == nv50->state.num_vtxelts)
++      return;
++#endif
++
+    if (unlikely(vertex->need_conversion))
+       nv50->vbo_fifo = ~0;
+    else

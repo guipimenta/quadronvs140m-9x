@@ -1,0 +1,3 @@
+scene,baseline_fps,runs,frames,seconds,fps,ms,gain_pct,saved_ms,gap60_ms,gap100_ms,faster_than_both,sections,max_input_delay_ms,max_sample_delay_ms
+bridge_active,40.596,2,1571,37.1935,42.239,23.675,4.05,0.9582,7.0084,13.675,11,12,8,108
+street_active,38.411,2,1218,30.19,40.344,24.7865,5.03,1.2475,8.1199,14.7865,10,10,25,103

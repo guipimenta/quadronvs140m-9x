@@ -1,0 +1,215 @@
+--- a/surfindex.h
++++ b/surfindex.h
+@@ -44,6 +44,10 @@
+ 	unsigned int gltex;
+ 	DWORD mipmaps;
+ 	FBHDA_DD_surface_attrs_t loadedstate;
++	/* These parameters belong to the GL object, even when two units
++	 * share it or DirectDraw swaps its handle. Zeroed on allocation. */
++	unsigned int filter_name;
++	int base_level, max_level, min_filter, mag_filter;
+ } gldata_tex_t;
+ 
+ typedef struct _surfaceex_t
+--- a/mesa3d.h
++++ b/mesa3d.h
+@@ -294,6 +294,8 @@
+ 	LONG thread_lock;
+ 	struct mesa_texenv_key texenv[MESA_TMU_MAX];
+ 	BOOL texenv_valid[MESA_TMU_MAX];
++	/* One plus the enabled texture coordinate count. Zero means unknown. */
++	BYTE texgen_count[MESA_TMU_MAX];
+ 	//mesa3d_texture_t *tex[MESA3D_MAX_TEXS];
+ 	//hashtable_t *ht_dxid_local; JH: no, all surfaces are global
+ 	hashtable_t *ht_tex;
+--- a/mesa3d_buffer.c
++++ b/mesa3d_buffer.c
+@@ -755,23 +755,38 @@
+ 	}
+ 	se->tex->mipmaps = max_level-1;
+ 	
+-	GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0));
+-	GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, max_level-1));
+-	
+-	if(max_level > 1)
+-	{
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST));
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST));
+-	}
+-	else
+-	{
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST));
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST));
+-	}
+-	
++	/* Only the clean 2D bind immediately consumed by ApplyTextureState
++	 * can omit the temporary nearest filter. Dirty uploads, inactive
++	 * stages, generated coordinates and cube maps keep their defaults. */
++	struct mesa3d_tmustate *unit = &ctx->state.tmu[tmu];
++	BOOL uploading = se->gl->dirty || force;
++	BOOL direct = !uploading && target == GL_TEXTURE_2D && se->tex->gltex &&
++		unit->active_dxid == dxid && unit->reload &&
++		(unit->color_op != D3DTOP_DISABLE || unit->alpha_op != D3DTOP_DISABLE) &&
++		unit->coordindex < sizeof(ctx->state.vertex.type.texcoords) / sizeof(ctx->state.vertex.type.texcoords[0]) &&
++		ctx->state.vertex.type.texcoords[unit->coordindex] != MESA_VDT_NONE;
++
++	if(!direct)
++	{
++		se->tex->filter_name = 0;
++		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0));
++		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, max_level-1));
++
++		if(max_level > 1)
++		{
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST));
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST));
++		}
++		else
++		{
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST));
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST));
++		}
++
++	}
++
+ 	// filter!
+ 	TOPIC("SURFEX", "  target=%X, max_level=%d", target, max_level);
+-	BOOL uploading = se->gl->dirty || force;
+ 	if(uploading)
+ 	{
+ 		dd = se->dd;
+--- a/mesa3d.c
++++ b/mesa3d.c
+@@ -953,6 +953,7 @@
+ 		
+ 		GL_CHECK(entry->proc.pglTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE));
+ 		ctx->texenv_valid[i] = FALSE;
++		ctx->texgen_count[i] = 0;
+ 		
+ 		ctx->state.tmu[i].reload = TRUE;
+ 		ctx->state.tmu[i].update = TRUE;
+@@ -2616,8 +2617,12 @@
+ 	}
+ }
+ 
+-NUKED_INLINE void setTexGen(mesa3d_entry_t *entry, mesa3d_ctx_t *ctx, int num_coords, BOOL projected)
+-{
++NUKED_INLINE void setTexGen(mesa3d_entry_t *entry, mesa3d_ctx_t *ctx, int tmu, int num_coords, BOOL projected)
++{
++	/* The planes and generation modes still have their own updates. */
++	if(ctx->texgen_count[tmu] == num_coords + 1)
++		return;
++	ctx->texgen_count[tmu] = num_coords + 1;
+ /*	if(projected && num_coords > 0)
+ 	{
+ 		num_coords--;
+@@ -2680,7 +2685,11 @@
+ 	static const GLfloat q_plane[] = { 0.0f, 0.0f, 0.0f, 1.0f };
+ 
+ 	TRACE("ApplyTextureState(..., ..., %d)", tmu);
+-	GL_CHECK(entry->proc.pglActiveTexture(GL_TEXTURE0+tmu));
++	/* A clean reload just selected this unit. */
++	if(!bound)
++	{
++		GL_CHECK(entry->proc.pglActiveTexture(GL_TEXTURE0+tmu));
++	}
+ 
+ 	struct mesa3d_tmustate *ts = &ctx->state.tmu[tmu];
+ 	BOOL color_key = FALSE;
+@@ -2767,6 +2776,7 @@
+ 		/*
+ 		 * texture filtering
+ 		 */
++		GLint base_level = 0, max_level = 0;
+ 		BOOL use_anisotropic = FALSE;
+ 		GLenum filter_min = GL_NEAREST;
+ 		GLenum filter_mag = GL_NEAREST;
+@@ -2781,8 +2791,8 @@
+ 				minlevel = maxlevel;
+ 			}
+ 
+-			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, minlevel));
+-			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, maxlevel));
++			base_level = minlevel;
++			max_level = maxlevel;
+ 			GL_CHECK(entry->proc.pglTexEnvf(GL_TEXTURE_FILTER_CONTROL, GL_TEXTURE_LOD_BIAS, ts->miplodbias));
+ 
+ 			switch(ts->dx_min)
+@@ -2826,8 +2836,7 @@
+ 		}
+ 		else /* non mipmap */
+ 		{
+-			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0));
+-			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, 0));
++
+ 
+ 			switch(ts->dx_min)
+ 			{
+@@ -2905,8 +2914,23 @@
+ 			use_anisotropic = FALSE;
+ 		}
+ 
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, filter_min));
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, filter_mag));
++		/* GL_TEXTURE_LOD_BIAS is unit state. Keep it and the separate
++		 * anisotropy, wrap and border updates outside the object cache. */
++		gldata_tex_t *tex = image->tex;
++		if(!tex->gltex || tex->filter_name != tex->gltex ||
++			tex->base_level != base_level || tex->max_level != max_level ||
++			tex->min_filter != filter_min || tex->mag_filter != filter_mag)
++		{
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, base_level));
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, max_level));
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, filter_min));
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, filter_mag));
++			tex->filter_name = target == GL_TEXTURE_2D ? tex->gltex : 0;
++			tex->base_level = base_level;
++			tex->max_level = max_level;
++			tex->min_filter = filter_min;
++			tex->mag_filter = filter_mag;
++		}
+ 		
+ 		//TOPIC("SURFEX", "GLFilter target=%X min=%X mag=%X", target, filter_min, filter_mag);
+ 
+@@ -2939,7 +2963,7 @@
+ 				GL_CHECK(entry->proc.pglTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_NORMAL_MAP));
+ 				GL_CHECK(entry->proc.pglTexGeni(GL_R, GL_TEXTURE_GEN_MODE, GL_NORMAL_MAP));
+ 
+-				setTexGen(entry, ctx, 3/*ts->coordscalc*/, ts->projected);
++				setTexGen(entry, ctx, tmu, 3/*ts->coordscalc*/, ts->projected);
+ 				break;
+ 			case D3DTSS_TCI_CAMERASPACEPOSITION:
+ 				TOPIC("MAPPING", "(%d)D3DTSS_TCI_CAMERASPACEPOSITION: %d", tmu, ts->coordscalc);
+@@ -2955,7 +2979,7 @@
+ 				GL_CHECK(entry->proc.pglTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_EYE_LINEAR));
+ 				GL_CHECK(entry->proc.pglTexGeni(GL_R, GL_TEXTURE_GEN_MODE, GL_EYE_LINEAR));
+ 
+-				setTexGen(entry, ctx, 3/*ts->coordscalc*/, ts->projected);
++				setTexGen(entry, ctx, tmu, 3/*ts->coordscalc*/, ts->projected);
+ 				break;
+ 			case D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR:
+ 				TOPIC("MAPPING", "(%d)D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR: %d", tmu, ts->coordscalc);
+@@ -2971,7 +2995,7 @@
+ 				GL_CHECK(entry->proc.pglTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_REFLECTION_MAP));
+ 				GL_CHECK(entry->proc.pglTexGeni(GL_R, GL_TEXTURE_GEN_MODE, GL_REFLECTION_MAP));
+ 
+-				setTexGen(entry, ctx, 3/*ts->coordscalc*/, ts->projected);
++				setTexGen(entry, ctx, tmu, 3/*ts->coordscalc*/, ts->projected);
+ 				break;
+ 			case D3DTSS_TCI_SPHEREMAP:
+ 				TOPIC("MAPPING", "(%d)D3DTSS_TCI_SPHEREMAP: %d", tmu, ts->coordscalc);
+@@ -2979,12 +3003,12 @@
+ 				GL_CHECK(entry->proc.pglTexGeni(GL_S, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP));
+ 				GL_CHECK(entry->proc.pglTexGeni(GL_T, GL_TEXTURE_GEN_MODE, GL_SPHERE_MAP));
+ 
+-				setTexGen(entry, ctx, 2, ts->projected);
++				setTexGen(entry, ctx, tmu, 2, ts->projected);
+ 				break;
+ 			case D3DTSS_TCI_PASSTHRU:
+ 			default:
+ 				TOPIC("MAPPING", "(%d)D3DTSS_TCI_PASSTHRU: %d", tmu, ts->coordscalc);
+-				setTexGen(entry, ctx, 0, FALSE);
++				setTexGen(entry, ctx, tmu, 0, FALSE);
+ 				break;
+ 		}
+ 

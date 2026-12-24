@@ -1,0 +1,82 @@
+--- a/mesa3d.h
++++ b/mesa3d.h
+@@ -313,6 +313,11 @@
+ 	struct mesa3d_entry *entry;
+ 	int id; /* mesa3d_entry.ctx[_id_] */
+ 	DWORD fifo_top; /* hda->dd_fifo_top */
++	/* Only metadata for clean texture binds during this scene.
++	 * Zero UID is invalid. No rotating surfex_get slots are retained. */
++	FBHDA_DD_surface_t surface_info[128];
++	DWORD surface_top;
++	BOOL surface_active;
+ 
+ 	/* offscreen context */
+ 	OSMesaContext *osctx;
+--- a/mesa3d.c
++++ b/mesa3d.c
+@@ -4341,6 +4341,9 @@
+ 
+ NUKED_LOCAL void MesaSceneBegin(mesa3d_ctx_t *ctx)
+ {
++	memset(ctx->surface_info, 0, sizeof(ctx->surface_info));
++	ctx->surface_top = ctx->entry->hda->dd_fifo_top;
++	ctx->surface_active = TRUE;
+ 	if(!ctx->render.dirty)
+ 	{
+ 		void *ptr = MesaGetVidMem(ctx, ctx->backbuffer, MesaOldFlip(ctx));
+@@ -4353,6 +4356,7 @@
+ 
+ NUKED_LOCAL void MesaSceneEnd(mesa3d_ctx_t *ctx)
+ {
++	ctx->surface_active = FALSE;
+ 	BOOL is_visible = MesaBackbufferIsFront(ctx);
+ 	void *ptr = MesaGetVidMem(ctx, ctx->backbuffer, MesaOldFlip(ctx));
+ 	if(ptr)
+--- a/surfindex.c
++++ b/surfindex.c
+@@ -978,6 +978,35 @@
+ static FBHDA_DD_surface_t sufex_fb_buff[SURFEX_BUF_CNT];
+ static int sufex_buff_sel = 0;
+ 
++/* Snapshot only an exact, clean texture surface. Conversions, mip dirty
++ * checks and uploads still run on every bind. If the VxD has published
++ * any change, discard all snapshots before serving another lookup. */
++static BOOL scene_surface(mesa3d_ctx_t *ctx, ddsurface_t *dd, FBHDA_DD_surface_t *out)
++{
++	FBHDA_t *hda = ctx->entry->hda;
++	if(!ctx->surface_active || !dd->uid || dd->dirty || !hda->dd_fifo || !hda->dd_fifo_length)
++		return FBHDA_DD_surface_get(dd->flatptr, out);
++
++	DWORD top = hda->dd_fifo_top;
++	if(ctx->surface_top != top)
++	{
++		memset(ctx->surface_info, 0, sizeof(ctx->surface_info));
++		ctx->surface_top = top;
++	}
++	FBHDA_DD_surface_t *slot = &ctx->surface_info[dd->uid & 127u];
++	if(slot->uid == dd->uid && slot->data == dd->flatptr)
++	{
++		*out = *slot;
++		if(hda->dd_fifo_top == top)
++			return TRUE;
++	}
++	if(!FBHDA_DD_surface_get(dd->flatptr, out))
++		return FALSE;
++	if(out->uid == dd->uid && out->data == dd->flatptr && hda->dd_fifo_top == top)
++		*slot = *out;
++	return TRUE;
++}
++
+ NUKED_LOCAL surfaceex_t *surfex_get(mesa3d_ctx_t *ctx, DWORD dxid, BOOL need_fb, BOOL need_gl)
+ {
+ 	surfaceex_t *se = sufex_buff + sufex_buff_sel;
+@@ -1000,7 +1029,8 @@
+ 			if(dd->usermem_pid == 0)
+ 			{
+ 				se->fb = sufex_fb_buff+sufex_buff_sel;
+-				if(!FBHDA_DD_surface_get(dd->flatptr, se->fb))
++				if(!(need_gl ? scene_surface(ctx, dd, se->fb) :
++					FBHDA_DD_surface_get(dd->flatptr, se->fb)))
+ 				{
+ 					ERR("FBHDA_DD_surface_get(%X, ...) FAIL", dd->flatptr);
+ 					return NULL;

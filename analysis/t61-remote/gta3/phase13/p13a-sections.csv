@@ -1,0 +1,12 @@
+scene,start_ms,end_ms,c_fps,p13a_fps,delta_ms_per_frame
+bridge_active,200,3200,33.35,34.365,-0.8857
+bridge_active,3200,6200,36.957,38.335,-0.9729
+bridge_active,6200,9200,43.732,44.96,-0.6248
+bridge_active,9200,12200,42.629,44.702,-1.0876
+bridge_active,12200,15200,44.72,47.31,-1.224
+bridge_active,15200,18800,42.216,44.211,-1.0689
+street_active,200,3200,42.673,44.307,-0.864
+street_active,3200,6200,40.003,41.395,-0.8407
+street_active,6200,9200,37.996,39.665,-1.1079
+street_active,9200,12200,38.339,40.011,-1.0901
+street_active,12200,15300,33.875,35.482,-1.3363

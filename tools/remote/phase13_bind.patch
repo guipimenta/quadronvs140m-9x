@@ -1,0 +1,507 @@
+--- a/mesa3d.h
++++ b/mesa3d.h
+@@ -282,6 +282,14 @@
+ 	GLfloat factor[4];
+ };
+ 
++/* A full key for object state only. LOD bias, coordinate generation,
++ * the combiner and alpha testing belong to the context and unit. */
++struct mesa_sampler_image
++{
++	DWORD name, uid, levels, min, mag, mip, maxlevel, aniso;
++	DWORD u, v, w, wrap, filter_bug, lowdetail, max_aniso;
++};
++
+ struct mesa_array_desc
+ {
+ 	const BYTE *ptr;
+@@ -306,6 +314,9 @@
+ 	FBHDA_DD_surface_t surface_info[128];
+ 	DWORD surface_top;
+ 	BOOL surface_active;
++	struct mesa_sampler_image sampler_images[128];
++	BOOL passthrough[MESA_TMU_MAX];
++	BOOL texture_identity[MESA_TMU_MAX];
+ 
+ 	/* offscreen context */
+ 	OSMesaContext *osctx;
+--- a/mesa3d.c
++++ b/mesa3d.c
+@@ -953,6 +953,9 @@
+ 		
+ 		GL_CHECK(entry->proc.pglTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE));
+ 		ctx->texenv_valid[i] = FALSE;
++		ctx->passthrough[i] = FALSE;
++		ctx->texture_identity[i] = FALSE;
++		if(!i) memset(ctx->sampler_images, 0, sizeof(ctx->sampler_images));
+ 		
+ 		ctx->state.tmu[i].reload = TRUE;
+ 		ctx->state.tmu[i].update = TRUE;
+@@ -2672,6 +2675,42 @@
+ 	}*/
+ }
+ 
++/* Accept only live non-border 2D textures with a known GL name.
++ * A collision replaces the previous record. Never retain a surface,
++ * texture pointer, or GL binding across draws. */
++static BOOL MesaSamplerKnown(mesa3d_ctx_t *ctx, surfaceex_t *image,
++	const struct mesa3d_tmustate *ts, BOOL active, GLenum target)
++{
++	if(!ctx->surface_active || !ts->active_dxid)
++		return FALSE;
++
++	if(!active || !image || !image->tex->gltex)
++	{
++		/* Legacy addressing can write the previously bound object. */
++		memset(ctx->sampler_images, 0, sizeof(ctx->sampler_images));
++		return FALSE;
++	}
++	DWORD name = image->tex->gltex;
++	struct mesa_sampler_image *saved = &ctx->sampler_images[name & 127u];
++	if(!image->dd->uid || target != GL_TEXTURE_2D ||
++		ts->texaddr_u == D3DTADDRESS_BORDER || ts->texaddr_v == D3DTADDRESS_BORDER ||
++		ts->texaddr_w == D3DTADDRESS_BORDER)
++	{
++		saved->name = 0;
++		return FALSE;
++	}
++	struct mesa_sampler_image key = {
++		name, image->dd->uid, image->tex->mipmaps, ts->dx_min, ts->dx_mag,
++		ts->dx_mip, ts->mipmaxlevel, ts->anisotropy,
++		ts->texaddr_u, ts->texaddr_v, ts->texaddr_w, ts->wrap,
++		ctx->entry->env.filter_bug, ctx->entry->env.lowdetail, ctx->entry->env.max_anisotropy
++	};
++	if(!memcmp(&key, saved, sizeof(key)))
++		return TRUE;
++	*saved = key;
++	return FALSE;
++}
++
+ static void ApplyTextureState(mesa3d_entry_t *entry, mesa3d_ctx_t *ctx, int tmu, surfaceex_t *bound)
+ {
+ 	static const GLfloat s_plane[] = { 1.0f, 0.0f, 0.0f, 0.0f };
+@@ -2680,7 +2719,9 @@
+ 	static const GLfloat q_plane[] = { 0.0f, 0.0f, 0.0f, 1.0f };
+ 
+ 	TRACE("ApplyTextureState(..., ..., %d)", tmu);
+-	GL_CHECK(entry->proc.pglActiveTexture(GL_TEXTURE0+tmu));
++	/* A clean reload left this unit selected. */
++	if(!bound)
++		GL_CHECK(entry->proc.pglActiveTexture(GL_TEXTURE0+tmu));
+ 
+ 	struct mesa3d_tmustate *ts = &ctx->state.tmu[tmu];
+ 	BOOL color_key = FALSE;
+@@ -2757,6 +2798,7 @@
+ 		}
+ 	}
+ 
++	BOOL sampler_known = MesaSamplerKnown(ctx, image, ts, ts->active, target);
+ 	if(ts->active)
+ 	{
+ 		if((image->fb->attrs.flags & FBHDA_DD_FLAG_COLORKEY) != 0 && tmu == 0)
+@@ -2764,164 +2806,169 @@
+ 			color_key = TRUE;
+ 		}
+ 
+-		/*
+-		 * texture filtering
+-		 */
+-		BOOL use_anisotropic = FALSE;
+-		GLenum filter_min = GL_NEAREST;
+-		GLenum filter_mag = GL_NEAREST;
+-		TRACE("image->mipmap=%d, ts->dx_mip=%d", image->tex->mipmaps, ts->dx_mip);
+-
+-		if(image->tex->mipmaps && ts->dx_mip != D3DTFP_NONE) /* mipmap */
++		if(!sampler_known)
+ 		{
+-			GLint maxlevel = image->tex->mipmaps;
+-			GLint minlevel = ts->mipmaxlevel;
+-			if(minlevel > maxlevel)
++			/*
++			 * texture filtering
++			 */
++			BOOL use_anisotropic = FALSE;
++			GLenum filter_min = GL_NEAREST;
++			GLenum filter_mag = GL_NEAREST;
++			TRACE("image->mipmap=%d, ts->dx_mip=%d", image->tex->mipmaps, ts->dx_mip);
++
++			if(image->tex->mipmaps && ts->dx_mip != D3DTFP_NONE) /* mipmap */
+ 			{
+-				minlevel = maxlevel;
++				GLint maxlevel = image->tex->mipmaps;
++				GLint minlevel = ts->mipmaxlevel;
++				if(minlevel > maxlevel)
++				{
++					minlevel = maxlevel;
++				}
++
++				GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, minlevel));
++				GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, maxlevel));
++
++
++				switch(ts->dx_min)
++				{
++					case D3DTFN_ANISOTROPIC:
++						filter_min = GL_LINEAR_MIPMAP_LINEAR;
++						use_anisotropic = TRUE;
++						break;
++					case D3DTFN_LINEAR:
++						switch(ts->dx_mip)
++						{
++							case D3DTFP_LINEAR:
++								filter_min = GL_LINEAR_MIPMAP_LINEAR;
++								break;
++							case D3DTFP_POINT:
++								filter_min = GL_LINEAR_MIPMAP_NEAREST;
++								break;
++							default:
++								WARN("unknown ts->dx_mip = %d", ts->dx_mip);
++								break;
++						}
++						break;
++					case D3DTFN_POINT:
++						switch(ts->dx_mip)
++						{
++							case D3DTFP_LINEAR:
++								filter_min = GL_NEAREST_MIPMAP_LINEAR;
++								break;
++							case D3DTFP_POINT:
++								filter_min = GL_NEAREST_MIPMAP_NEAREST;
++								break;
++							default:
++								WARN("unknown ts->dx_mip = %d", ts->dx_mip);
++								break;
++						}
++						break;
++					default:
++						WARN("unknown ts->dx_min = %d (using mipmap)", ts->dx_min);
++						break;
++				}
+ 			}
++			else /* non mipmap */
++			{
++				GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0));
++				GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, 0));
+ 
+-			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, minlevel));
+-			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, maxlevel));
+-			GL_CHECK(entry->proc.pglTexEnvf(GL_TEXTURE_FILTER_CONTROL, GL_TEXTURE_LOD_BIAS, ts->miplodbias));
++				switch(ts->dx_min)
++				{
++					case D3DTFN_ANISOTROPIC:
++						use_anisotropic = TRUE;
++						filter_min = GL_LINEAR;
++						break;
++					case D3DTFN_LINEAR:
++						filter_min = GL_LINEAR;
++						break;
++					case D3DTFN_POINT:
++						filter_min = GL_NEAREST;
++						break;
++					default:
++						WARN("unknown ts->dx_min = %d (using mipmap)", ts->dx_min);
++						break;
++				}
++			} /* non mipaps */
+ 
+-			switch(ts->dx_min)
++			switch(ts->dx_mag)
+ 			{
+-				case D3DTFN_ANISOTROPIC:
+-					filter_min = GL_LINEAR_MIPMAP_LINEAR;
++				case D3DTFG_ANISOTROPIC:
+ 					use_anisotropic = TRUE;
++					filter_mag = GL_LINEAR;
+ 					break;
+-				case D3DTFN_LINEAR:
+-					switch(ts->dx_mip)
+-					{
+-						case D3DTFP_LINEAR:
+-							filter_min = GL_LINEAR_MIPMAP_LINEAR;
+-							break;
+-						case D3DTFP_POINT:
+-							filter_min = GL_LINEAR_MIPMAP_NEAREST;
+-							break;
+-						default:
+-							WARN("unknown ts->dx_mip = %d", ts->dx_mip);
+-							break;
+-					}
++				case D3DTFG_LINEAR:
++					filter_mag = GL_LINEAR;
+ 					break;
+-				case D3DTFN_POINT:
+-					switch(ts->dx_mip)
+-					{
+-						case D3DTFP_LINEAR:
+-							filter_min = GL_NEAREST_MIPMAP_LINEAR;
+-							break;
+-						case D3DTFP_POINT:
+-							filter_min = GL_NEAREST_MIPMAP_NEAREST;
+-							break;
+-						default:
+-							WARN("unknown ts->dx_mip = %d", ts->dx_mip);
+-							break;
+-					}
++				case D3DTFG_POINT:
++					filter_mag = GL_NEAREST;
+ 					break;
+ 				default:
+-					WARN("unknown ts->dx_min = %d (using mipmap)", ts->dx_min);
++					WARN("unknown ts->dx_mag = %d (using mipmap)", ts->dx_mag);
+ 					break;
+ 			}
+-		}
+-		else /* non mipmap */
+-		{
+-			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0));
+-			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, 0));
+ 
+-			switch(ts->dx_min)
++			if(entry->env.filter_bug)
+ 			{
+-				case D3DTFN_ANISOTROPIC:
+-					use_anisotropic = TRUE;
+-					filter_min = GL_LINEAR;
+-					break;
+-				case D3DTFN_LINEAR:
+-					filter_min = GL_LINEAR;
+-					break;
+-				case D3DTFN_POINT:
+-					filter_min = GL_NEAREST;
+-					break;
+-				default:
+-					WARN("unknown ts->dx_min = %d (using mipmap)", ts->dx_min);
+-					break;
++				/* There is bug (Mesa 23.1.x) causing that
++					GL_LINEAR and GL_NEAREST are ignored for GL_TEXTURE_MIN_FILTER,
++					but since GL_TEXTURE_MAX_LEVEL is 0, we can use mipmap filter on
++					single level texture.
++				 */
++				switch(filter_min)
++				{
++					case GL_LINEAR:
++						filter_min = GL_LINEAR_MIPMAP_LINEAR;
++						break;
++					case GL_NEAREST:
++						filter_min = GL_NEAREST_MIPMAP_NEAREST;
++						break;
++				}
+ 			}
+-		} /* non mipaps */
+-
+-		switch(ts->dx_mag)
+-		{
+-			case D3DTFG_ANISOTROPIC:
+-				use_anisotropic = TRUE;
+-				filter_mag = GL_LINEAR;
+-				break;
+-			case D3DTFG_LINEAR:
+-				filter_mag = GL_LINEAR;
+-				break;
+-			case D3DTFG_POINT:
+-				filter_mag = GL_NEAREST;
+-				break;
+-			default:
+-				WARN("unknown ts->dx_mag = %d (using mipmap)", ts->dx_mag);
+-				break;
+-		}
+ 
+-		if(entry->env.filter_bug)
+-		{
+-			/* There is bug (Mesa 23.1.x) causing that
+-				GL_LINEAR and GL_NEAREST are ignored for GL_TEXTURE_MIN_FILTER,
+-				but since GL_TEXTURE_MAX_LEVEL is 0, we can use mipmap filter on
+-				single level texture.
+-			 */
+-			switch(filter_min)
++			if(ctx->entry->env.lowdetail >= 2)
+ 			{
+-				case GL_LINEAR:
+-					filter_min = GL_LINEAR_MIPMAP_LINEAR;
+-					break;
+-				case GL_NEAREST:
++				if(filter_min == GL_LINEAR || filter_min == GL_NEAREST)
++				{
++					filter_min = GL_NEAREST;
++				}
++				else
++				{
+ 					filter_min = GL_NEAREST_MIPMAP_NEAREST;
+-					break;
+-			}
+-		}
++				}
+ 
+-		if(ctx->entry->env.lowdetail >= 2)
+-		{
+-			if(filter_min == GL_LINEAR || filter_min == GL_NEAREST)
+-			{
+-				filter_min = GL_NEAREST;
+-			}
+-			else
+-			{
+-				filter_min = GL_NEAREST_MIPMAP_NEAREST;
+-			}
++				if(filter_mag == GL_LINEAR || filter_mag == GL_NEAREST)
++				{
++					filter_mag = GL_NEAREST;
++				}
++				else
++				{
++					filter_mag = GL_NEAREST_MIPMAP_NEAREST;
++				}
+ 
+-			if(filter_mag == GL_LINEAR || filter_mag == GL_NEAREST)
+-			{
+-				filter_mag = GL_NEAREST;
+-			}
+-			else
+-			{
+-				filter_mag = GL_NEAREST_MIPMAP_NEAREST;
++				use_anisotropic = FALSE;
+ 			}
+ 
+-			use_anisotropic = FALSE;
+-		}
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, filter_min));
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, filter_mag));
+ 
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, filter_min));
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, filter_mag));
+-		
+-		//TOPIC("SURFEX", "GLFilter target=%X min=%X mag=%X", target, filter_min, filter_mag);
++			//TOPIC("SURFEX", "GLFilter target=%X min=%X mag=%X", target, filter_min, filter_mag);
+ 
+-		/* needs EXT_texture_filter_anisotropic */
+-		if(entry->env.max_anisotropy > 1)
+-		{
+-			GLfloat fanisotropy = 1.0;
+-			if(use_anisotropic)
+-				fanisotropy = ts->anisotropy;
++			/* needs EXT_texture_filter_anisotropic */
++			if(entry->env.max_anisotropy > 1)
++			{
++				GLfloat fanisotropy = 1.0;
++				if(use_anisotropic)
++					fanisotropy = ts->anisotropy;
+ 
+-			if(fanisotropy < 1.0)
+-				fanisotropy = 1.0;
++				if(fanisotropy < 1.0)
++					fanisotropy = 1.0;
+ 
+-			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, fanisotropy));
++				GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_ANISOTROPY_EXT, fanisotropy));
++			}
+ 		}
++		if(image->tex->mipmaps && ts->dx_mip != D3DTFP_NONE)
++			GL_CHECK(entry->proc.pglTexEnvf(GL_TEXTURE_FILTER_CONTROL, GL_TEXTURE_LOD_BIAS, ts->miplodbias));
+ 
+ 		switch(ts->mapping)
+ 		{
+@@ -2984,10 +3031,12 @@
+ 			case D3DTSS_TCI_PASSTHRU:
+ 			default:
+ 				TOPIC("MAPPING", "(%d)D3DTSS_TCI_PASSTHRU: %d", tmu, ts->coordscalc);
+-				setTexGen(entry, ctx, 0, FALSE);
++				if(!ctx->passthrough[tmu])
++					setTexGen(entry, ctx, 0, FALSE);
+ 				break;
+ 		}
+ 
++		ctx->passthrough[tmu] = ts->mapping == D3DTSS_TCI_PASSTHRU;
+ 		if(!ctx->matrix.identity_mode)
+ 		{
+ 			//MesaSpaceModelviewSet(ctx);
+@@ -3843,7 +3892,7 @@
+ 	/*
+ 	 * Texture addressing
+ 	 */
+-	if(ts->active_dxid)
++	if(ts->active_dxid && !sampler_known)
+ 	{
+ 		if(ts->texaddr_u == D3DTADDRESS_BORDER ||
+ 			ts->texaddr_v == D3DTADDRESS_BORDER ||
+@@ -4288,6 +4337,9 @@
+ NUKED_LOCAL void MesaSceneBegin(mesa3d_ctx_t *ctx)
+ {
+ 	memset(ctx->surface_info, 0, sizeof(ctx->surface_info));
++	memset(ctx->sampler_images, 0, sizeof(ctx->sampler_images));
++	memset(ctx->passthrough, 0, sizeof(ctx->passthrough));
++	memset(ctx->texture_identity, 0, sizeof(ctx->texture_identity));
+ 	ctx->surface_top = ctx->entry->hda->dd_fifo_top;
+ 	ctx->surface_active = TRUE;
+ 	if(!ctx->render.dirty)
+--- a/mesa3d_matrix.c
++++ b/mesa3d_matrix.c
+@@ -553,6 +553,7 @@
+ 	struct mesa3d_tmustate *ts = &ctx->state.tmu[tmu];
+ 	if(ts->coordscalc_used >= 2)
+ 	{
++		ctx->texture_identity[tmu] = FALSE;
+ 		GLfloat m[16];
+ 		memcpy(m, ts->matrix, sizeof(m));
+ 		if(ts->projected)
+@@ -609,9 +610,10 @@
+ 		MesaMatrixDump(m);
+ #endif
+ 	}
+-	else
++	else if(!ctx->texture_identity[tmu])
+ 	{
+ 		GL_CHECK(entry->proc.pglLoadIdentity());
++		ctx->texture_identity[tmu] = TRUE;
+ 	}
+ }
+ 
+--- a/mesa3d_buffer.c
++++ b/mesa3d_buffer.c
+@@ -755,23 +755,33 @@
+ 	}
+ 	se->tex->mipmaps = max_level-1;
+ 	
+-	GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0));
+-	GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, max_level-1));
+-	
+-	if(max_level > 1)
+-	{
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST));
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST));
+-	}
+-	else
++	/* Only a clean reload followed immediately by an active 2D apply
++	 * can bypass the transient defaults. Dirty chains still upload. */
++	BOOL uploading = se->gl->dirty || force;
++	struct mesa3d_tmustate *unit = &ctx->state.tmu[tmu];
++	BOOL direct = ctx->surface_active && !uploading && target == GL_TEXTURE_2D &&
++		se->tex->gltex && unit->reload && unit->active_dxid == dxid &&
++		(unit->color_op != D3DTOP_DISABLE || unit->alpha_op != D3DTOP_DISABLE) &&
++		(unsigned)unit->coordindex < sizeof(ctx->state.vertex.type.texcoords) / sizeof(ctx->state.vertex.type.texcoords[0]) &&
++		ctx->state.vertex.type.texcoords[unit->coordindex] != MESA_VDT_NONE;
++	if(!direct)
+ 	{
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST));
+-		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST));
++		ctx->sampler_images[se->tex->gltex & 127u].name = 0;
++		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0));
++		GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, max_level-1));
++
++		if(max_level > 1)
++		{
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST));
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST));
++		}
++		else
++		{
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MIN_FILTER, GL_NEAREST));
++			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAG_FILTER, GL_NEAREST));
++		}
+ 	}
+-	
+-	// filter!
+-	TOPIC("SURFEX", "  target=%X, max_level=%d", target, max_level);
+-	BOOL uploading = se->gl->dirty || force;
++
+ 	if(uploading)
+ 	{
+ 		dd = se->dd;

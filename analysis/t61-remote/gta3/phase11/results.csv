@@ -1,0 +1,9 @@
+run,route,frames,seconds,fps,ms,max_sample_delay_ms,max_input_delay_ms,worst_query_ms
+c,bridge_active,557,18.5968,29.951,33.3874,102,4,0.1232
+c,street_active,414,15.0967,27.423,36.4655,68,8,0.0335
+d,bridge_active,721,18.5931,38.778,25.7879,6,28,0.1425
+d,street_active,562,15.094,37.233,26.8576,9,4,0.0159
+g,bridge_active,553,18.6002,29.731,33.6351,36,6,0.1282
+g,street_active,429,15.0975,28.415,35.1924,8,32,0.0251
+h,bridge_active,745,18.6016,40.05,24.9685,68,27,0.1173
+h,street_active,570,15.0957,37.759,26.4837,38,4,0.0235

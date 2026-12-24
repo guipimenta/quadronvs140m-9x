@@ -1,0 +1,96 @@
+--- a/mesa3d.h
++++ b/mesa3d.h
+@@ -318,6 +318,8 @@
+ 	FBHDA_DD_surface_t surface_info[128];
+ 	DWORD surface_top;
+ 	BOOL surface_active;
++	/* Known enabled 2D target and disabled, unbound cube map per unit. */
++	BOOL plain_2d[MESA_TMU_MAX];
+ 
+ 	/* offscreen context */
+ 	OSMesaContext *osctx;
+--- a/mesa3d.c
++++ b/mesa3d.c
+@@ -954,6 +954,7 @@
+ 		GL_CHECK(entry->proc.pglTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE));
+ 		ctx->texenv_valid[i] = FALSE;
+ 		ctx->bias_known[i] = FALSE;
++		ctx->plain_2d[i] = FALSE;
+ 		if(i == 0) memset(ctx->address, 0, sizeof(ctx->address));
+ 		ctx->texgen_count[i] = 0;
+ 		
+@@ -2690,6 +2691,7 @@
+ 	/* A clean reload just selected this unit. */
+ 	if(!bound)
+ 	{
++		ctx->plain_2d[tmu] = FALSE;
+ 		GL_CHECK(entry->proc.pglActiveTexture(GL_TEXTURE0+tmu));
+ 	}
+ 
+@@ -3033,6 +3035,7 @@
+ 	}
+ 	else /* !image */
+ 	{
++		ctx->plain_2d[tmu] = FALSE;
+ 		GL_CHECK(entry->proc.pglDisable(GL_TEXTURE_2D));
+ 		GL_CHECK(entry->proc.pglDisable(GL_TEXTURE_CUBE_MAP));
+ 		//GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_2D, 0));
+@@ -4344,6 +4347,7 @@
+ 	memset(ctx->surface_info, 0, sizeof(ctx->surface_info));
+ 	ctx->surface_top = ctx->entry->hda->dd_fifo_top;
+ 	ctx->surface_active = TRUE;
++	memset(ctx->plain_2d, 0, sizeof(ctx->plain_2d));
+ 	if(!ctx->render.dirty)
+ 	{
+ 		void *ptr = MesaGetVidMem(ctx, ctx->backbuffer, MesaOldFlip(ctx));
+--- a/mesa3d_buffer.c
++++ b/mesa3d_buffer.c
+@@ -85,6 +85,7 @@
+ 
+ NUKED_LOCAL void MesaBufferUploadColor(mesa3d_ctx_t *ctx, const void *src)
+ {
++	memset(ctx->plain_2d, 0, sizeof(ctx->plain_2d));
+ 	TRACE_ENTRY
+ 
+ 	mesa3d_entry_t *entry = ctx->entry;
+@@ -271,6 +272,7 @@
+ 
+ NUKED_LOCAL void MesaBufferUploadDepth(mesa3d_ctx_t *ctx, const void *src)
+ {
++	memset(ctx->plain_2d, 0, sizeof(ctx->plain_2d));
+ 	TRACE_ENTRY
+ 	
+ 	mesa3d_entry_t *entry = ctx->entry;
+@@ -702,6 +704,10 @@
+ 		se = surfex_get(ctx, dxid, TRUE, TRUE);
+ 	}
+ 
++	/* Reuse only the target enables and zero cube binding. Always
++	 * select the requested texture and check its data below. */
++	BOOL same_target = ctx->surface_active && ctx->plain_2d[tmu];
++	ctx->plain_2d[tmu] = FALSE;
+ 	if(se == NULL)
+ 	{
+ 		GL_CHECK(entry->proc.pglDisable(GL_TEXTURE_CUBE_MAP));
+@@ -715,7 +721,7 @@
+ 		GL_CHECK(entry->proc.pglDisable(GL_TEXTURE_2D));
+ 		GL_CHECK(entry->proc.pglEnable(GL_TEXTURE_CUBE_MAP));
+ 	}
+-	else
++	else if(!same_target)
+ 	{
+ 		GL_CHECK(entry->proc.pglDisable(GL_TEXTURE_CUBE_MAP));
+ 		GL_CHECK(entry->proc.pglEnable(GL_TEXTURE_2D));
+@@ -748,7 +754,11 @@
+ 	else
+ 	{
+ 		GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_2D,       se->tex->gltex));
+-		GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_CUBE_MAP, 0));
++		if(!same_target)
++		{
++			GL_CHECK(entry->proc.pglBindTexture(GL_TEXTURE_CUBE_MAP, 0));
++		}
++		ctx->plain_2d[tmu] = ctx->surface_active;
+ 		for(dd = se->dd; dd != NULL; dd = dd->down)
+ 		{
+ 			max_level++;

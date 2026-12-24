@@ -1,0 +1,99 @@
+--- a/mesa3d.h
++++ b/mesa3d.h
+@@ -282,6 +282,13 @@
+ 	GLfloat factor[4];
+ };
+ 
++/* Applied state only, never part of a recorded D3D state block. */
++struct mesa_address
++{
++	unsigned name;
++	DWORD u, v, w, wrap;
++};
++
+ struct mesa_array_desc
+ {
+ 	const BYTE *ptr;
+@@ -294,6 +301,9 @@
+ 	LONG thread_lock;
+ 	struct mesa_texenv_key texenv[MESA_TMU_MAX];
+ 	BOOL texenv_valid[MESA_TMU_MAX];
++	struct mesa_address address[256];
++	BOOL bias_known[MESA_TMU_MAX];
++	GLfloat applied_bias[MESA_TMU_MAX];
+ 	//mesa3d_texture_t *tex[MESA3D_MAX_TEXS];
+ 	//hashtable_t *ht_dxid_local; JH: no, all surfaces are global
+ 	hashtable_t *ht_tex;
+--- a/mesa3d.c
++++ b/mesa3d.c
+@@ -953,6 +953,8 @@
+ 		
+ 		GL_CHECK(entry->proc.pglTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE));
+ 		ctx->texenv_valid[i] = FALSE;
++		ctx->bias_known[i] = FALSE;
++		if(i == 0) memset(ctx->address, 0, sizeof(ctx->address));
+ 		
+ 		ctx->state.tmu[i].reload = TRUE;
+ 		ctx->state.tmu[i].update = TRUE;
+@@ -2783,7 +2785,14 @@
+ 
+ 			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_BASE_LEVEL, minlevel));
+ 			GL_CHECK(entry->proc.pglTexParameteri(target, GL_TEXTURE_MAX_LEVEL, maxlevel));
+-			GL_CHECK(entry->proc.pglTexEnvf(GL_TEXTURE_FILTER_CONTROL, GL_TEXTURE_LOD_BIAS, ts->miplodbias));
++			/* Bias is per unit. Compare bits even with -ffast-math. */
++			if(!ctx->bias_known[tmu] ||
++				memcmp(&ctx->applied_bias[tmu], &ts->miplodbias, sizeof(GLfloat)))
++			{
++				GL_CHECK(entry->proc.pglTexEnvf(GL_TEXTURE_FILTER_CONTROL, GL_TEXTURE_LOD_BIAS, ts->miplodbias));
++				ctx->applied_bias[tmu] = ts->miplodbias;
++				ctx->bias_known[tmu] = TRUE;
++			}
+ 
+ 			switch(ts->dx_min)
+ 			{
+@@ -3853,6 +3862,26 @@
+ 				GL_TEXTURE_BORDER_COLOR, &(ts->border[0])));
+ 		}
+ 		
++		/* Wrap belongs to the currently bound texture, not the D3D unit.
++		 * Keep border color above unconditional. On an uncertain binding the
++		 * legacy path may change any object's state, so forget all slots. */
++		unsigned name = (ts->active && target == GL_TEXTURE_2D && image && image->tex)
++			? image->tex->gltex : 0;
++		if(!name || ts->texaddr_u == D3DTADDRESS_MIRRORONCE ||
++		   ts->texaddr_v == D3DTADDRESS_MIRRORONCE || ts->texaddr_w == D3DTADDRESS_MIRRORONCE)
++		{
++			memset(ctx->address, 0, sizeof(ctx->address));
++		}
++		else
++		{
++			struct mesa_address *a = &ctx->address[name & 255u];
++			if(a->name == name && a->u == ts->texaddr_u && a->v == ts->texaddr_v &&
++			   a->w == ts->texaddr_w && a->wrap == ts->wrap)
++				goto address_done;
++			*a = (struct mesa_address){name, ts->texaddr_u, ts->texaddr_v,
++									  ts->texaddr_w, ts->wrap};
++		}
++
+ 		switch((DWORD)ts->texaddr_u)
+ 		{
+ 			case D3DTADDRESS_MIRROR:
+@@ -3935,6 +3964,7 @@
+ 		}
+ 	}
+ 	
++address_done:
+ 	if(tmu == 0)
+ 	{
+ 		if(ctx->state.alpha.enabled || color_key)
+--- a/mesa3d_buffer.c
++++ b/mesa3d_buffer.c
+@@ -724,6 +724,8 @@
+ 	if(se->tex->gltex == 0)
+ 	{
+ 		GL_CHECK(entry->proc.pglGenTextures(1, &se->tex->gltex));
++		/* GL can recycle a name after deletion. */
++		ctx->address[se->tex->gltex & 255u].name = 0;
+ 		force = TRUE;
+ 	}
+ 	

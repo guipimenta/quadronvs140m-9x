@@ -1,0 +1,9 @@
+variant,mode,frames,median_batch_ms,median_copy_lock_ms,median_total_ms
+default,fixed,60,4.588,1.497,6.071
+default,bind,60,11.97,1.611,13.554
+default,state,60,5.901,1.531,7.403
+default,both,60,12.242,1.592,13.799
+core,fixed,60,4.642,1.504,6.126
+core,bind,60,12.012,1.616,13.611
+core,state,60,5.942,1.539,7.445
+core,both,60,12.295,1.6,13.868

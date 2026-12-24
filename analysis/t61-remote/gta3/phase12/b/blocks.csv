@@ -1,0 +1,7 @@
+run,scene,limit_dw,blocks,faster,mean_delta,median_delta
+b,bridge_active,4096,46,12,1.08086,1.22153
+b,bridge_active,16384,46,36,-0.66275,-0.78341
+b,bridge_active,32768,46,28,-0.26456,-0.30999
+b,street_active,4096,33,7,1.8121,1.75288
+b,street_active,16384,33,21,-0.38587,-0.49573
+b,street_active,32768,33,20,-0.4129,-0.41695

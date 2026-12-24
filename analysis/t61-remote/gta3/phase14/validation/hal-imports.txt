@@ -1,0 +1,5 @@
+===== vmhal3d.dll
+  advapi32.dll      5 imports, missing on Win98: none
+  gdi32.dll         2 imports, missing on Win98: none
+  kernel32.dll     29 imports, missing on Win98: none
+  user32.dll        6 imports, missing on Win98: none

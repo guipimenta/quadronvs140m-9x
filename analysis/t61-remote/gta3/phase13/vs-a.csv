@@ -1,0 +1,3 @@
+route,control_fps,runs,frames,seconds,fps,ms,gain_pct,saved_ms,gap60_ms,gap100_ms,sections_per_run,faster_in_all_runs,faster_sections
+bridge_active,42.376,2,1571,37.1935,42.239,23.675,-0.33,-0.077,7.0084,13.675,6,2,6
+street_active,40.141,2,1218,30.19,40.344,24.7865,0.51,0.1256,8.1199,14.7865,5,1,6

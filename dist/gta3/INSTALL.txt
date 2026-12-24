@@ -1,0 +1,36 @@
+NVmini v3133 - GTA III update for the ThinkPad T61
+Windows 98 SE, NVIDIA Quadro NVS 140M
+
+Use this update with a working NVmini display driver. For a new system,
+install the full v3132 driver first. The test laptop ran the 3126 VxD.
+This update changes only GTA III. Leave C:\WINDOWS\SYSTEM untouched.
+
+Installation
+
+1. Close GTA III. Locate the folder containing gta3.exe, usually
+   C:\Program Files\Rockstar Games\GTAIII.
+2. If mesa3d.dll or vmhal3d.dll is already there, move those local
+   copies to a backup folder outside the game directory first.
+3. Copy mesa3d.dll and vmhal3d.dll from this archive into the folder
+   containing gta3.exe. Keep the two files together.
+4. Start GTA III normally. No reboot or registry change is required.
+   Let the original intro play. The test machine took about 112 seconds
+   to resume GPU submissions. Leave the game and its movies untouched
+   during startup.
+
+Removal
+
+Close the game, remove only these two v3133 DLLs from its directory,
+then restore any game-local copies you backed up in step 2. With no
+game-local DLLs, GTA III uses the installed driver again.
+
+Test scope
+
+The supplied pair matches Phase 14 runs C and D at 640x480x16 with
+frame sync and the frame limiter off. Copying the DLLs leaves game
+settings unchanged. Earlier tests experienced intermittent startup freezes. The
+cause remains unresolved. The bundled Mesa shim reports build 3132.
+
+Full driver and source
+https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3132
+https://github.com/guipimenta/quadronvs140m-9x/tree/v3133/analysis/t61-remote/gta3/phase14
