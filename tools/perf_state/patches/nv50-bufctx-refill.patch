@@ -1,0 +1,59 @@
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_vbo.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_vbo.c
+@@ -385,6 +385,10 @@
+       return;
+ #endif
+ 
++   /* All buffers are added again below (as in nvc0). Without this, a context
++    * switch per frame or a new format alone makes the list grow forever. */
++   nouveau_bufctx_reset(nv50->bufctx_3d, NV50_BIND_3D_VERTEX);
++
+    if (unlikely(vertex->need_conversion))
+       nv50->vbo_fifo = ~0;
+    else
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_tex.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_tex.c
+@@ -357,6 +357,10 @@
+    unsigned s;
+    bool need_flush = false;
+ 
++   /* The loop adds the textures of all stages again, also when only a context
++    * switch made them dirty: start with an empty list. */
++   nouveau_bufctx_reset(nv50->bufctx_3d, NV50_BIND_3D_TEXTURES);
++
+    for (s = 0; s < NV50_MAX_3D_SHADER_STAGES; ++s)
+       need_flush |= nv50_validate_tic(nv50, s);
+ 
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_shader_state.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_shader_state.c
+@@ -154,6 +154,8 @@
+                BEGIN_NV04(push, NV50_3D(SET_PROGRAM_CB), 1);
+                PUSH_DATA (push, (b << 12) | (i << 8) | p | 1);
+ 
++               /* one buffer per slot, also when a context switch binds it again */
++               nouveau_bufctx_reset(nv50->bufctx_3d, NV50_BIND_3D_CB(s, i));
+                BCTX_REFN(nv50->bufctx_3d, 3D_CB(s, i), res, RD);
+ 
+                nv50->cb_dirty = 1; /* Force cache flush for UBO. */
+@@ -773,6 +775,7 @@
+    BEGIN_NV04(push, NV50_3D(STRMOUT_BUFFERS_CTRL), 1);
+    PUSH_DATA (push, ctrl);
+ 
++   nouveau_bufctx_reset(nv50->bufctx_3d, NV50_BIND_3D_SO);
+    for (i = 0; i < nv50->num_so_targets; ++i) {
+       struct nv50_so_target *targ = nv50_so_target(nv50->so_target[i]);
+       struct nv04_resource *buf = nv04_resource(targ->pipe.buffer);
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_state_validate.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_state_validate.c
+@@ -484,6 +484,11 @@
+    if (!ctx_to->zsa)
+       ctx_to->dirty_3d &= ~NV50_NEW_3D_ZSA;
+ 
++   /* tls_required came from the other context, the list of buffers did not:
++    * the shaders (dirty) add the TLS buffer again if they need it. */
++   nouveau_bufctx_reset(ctx_to->bufctx_3d, NV50_BIND_3D_TLS);
++   ctx_to->state.tls_required = 0;
++
+    /* The other context has its own command buffer: send user constants again. */
+    for (unsigned s = 0; s < ARRAY_SIZE(ctx_to->screen->user_cb); ++s)
+       ctx_to->screen->user_cb[s].words = 0;

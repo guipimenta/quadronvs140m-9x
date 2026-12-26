@@ -67,6 +67,8 @@ documentation as hardware references.
   bridge and 43.28 FPS on the street at 640×480×16 in two active runs.
   See [installation and rollback](dist/gta3/INSTALL.txt) and
   [test results and limitations](analysis/t61-remote/gta3/phase14/README.md).
+- **In test, not in a release:** Direct3D 8 straight on the GPU, without OpenGL in between.
+  GTA III runs at 61.6 instead of 42.8 FPS at 800×600×16 ([state, build and tests](tools/perf_state/nine/README.md)).
 - **Next:** OpenGL is now CPU-bound (Mesa's immediate-mode path plus the game,
   about 16 ms a frame in Soldier of Fortune's fight); Half-Life's OpenGL renderer
   is due a recheck on the latest builds.

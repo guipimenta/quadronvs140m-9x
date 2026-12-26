@@ -1,0 +1,15 @@
+1 VERSIONINFO
+FILEVERSION 4,8,1,3136
+PRODUCTVERSION 4,8,1,3136
+FILEOS 0x4
+FILETYPE 0x2
+{
+ BLOCK "StringFileInfo" { BLOCK "040904E4" {
+  VALUE "FileDescription", "Direct3D 8 path selection for the G86 driver"
+  VALUE "FileVersion", "4.08.01.3136"
+  VALUE "InternalName", "nvd3d8"
+  VALUE "OriginalFilename", "nvd3d8.dll"
+  VALUE "ProductName", "quadronvs140m-9x"
+ } }
+ BLOCK "VarFileInfo" { VALUE "Translation", 0x0409, 0x04E4 }
+}

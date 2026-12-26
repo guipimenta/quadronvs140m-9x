@@ -1,0 +1,877 @@
+--- a/drv/nvshim.c
++++ b/drv/nvshim.c
+@@ -1347,14 +1347,36 @@
+ 		return a;
+ 	}
+ }
++/* The bank-swizzled (class 2) 64 KiB pages in use, from heap_alloc to heap_free. The BO registry cannot answer this: a depth
++ * buffer that queued GPU work still uses is out of the registry while its memory is still taken, and a neighbour of the
++ * other class could be placed in its row block. */
++#define CLS_PAGES 2048                   /* 128 MiB */
++static uint8_t g_cls2[CLS_PAGES];
++static void heap_mark_class2(uint32_t start, uint32_t size, int on)
++{
++	uint32_t i;
++	for(i = start >> 16; i < CLS_PAGES && i < (start + size + 0xffffUL) >> 16; i++) g_cls2[i] = (uint8_t)on;
++}
++static int shim_class_ending_at(uint32_t addr)
++{
++	uint32_t p = (addr - 1) >> 16;
++	return (addr && p < CLS_PAGES && g_cls2[p]) ? 2 : 1;
++}
++static int shim_class_starting_at(uint32_t addr)
++{
++	uint32_t p = addr >> 16;
++	return (p < CLS_PAGES && g_cls2[p]) ? 2 : 1;
++}
+ static uint32_t heap_alloc(uint32_t size, uint32_t align, int hi, int cls)
+ {
+ 	uint32_t a;
+ 	if(g_vheap.nfree < 0) heap_init();
+ 	if(align < 0x100) align = 0x100;
+ 	size = (size + 0xff) & ~0xffUL;
+-	if(hi && (a = heap_alloc_in(&g_vheap, size, align, NVSHIM_HEAP_BASE, cls)) != 0) return a;
+-	return heap_alloc_in(&g_vheap, size, align, 0, cls);
++	a = hi ? heap_alloc_in(&g_vheap, size, align, NVSHIM_HEAP_BASE, cls) : 0;
++	if(!a) a = heap_alloc_in(&g_vheap, size, align, 0, cls);
++	if(a && cls == 2) heap_mark_class2(a, size, 1);
++	return a;
+ }
+ /* 3115: insert [start, start+size) into the heap's free list, coalescing */
+ static void heap_add_region(struct shim_heap *h, uint32_t start, uint32_t size)
+@@ -1392,6 +1414,7 @@
+ {
+ 	size = (size + 0xff) & ~0xffUL;
+ 	h->frees++;
++	if(h == &g_vheap && g_cls2[(start >> 16) % CLS_PAGES]) heap_mark_class2(start, size, 0);
+ 	heap_add_region(h, start, size);
+ 	h->used -= size;
+ }
+@@ -1603,20 +1626,6 @@
+ 	return NULL;
+ }
+ /* (VRAM physical addresses: the row-block rule) */
+-static int shim_class_ending_at(uint32_t addr)
+-{
+-	int i = addr ? shim_bo_index(addr - 1 + NVSHIM_VM_BASE) : -1;
+-	if(i >= 0 && g_bos[i]->vm + g_bos[i]->asize == addr + NVSHIM_VM_BASE && !g_bos[i]->external && !g_bos[i]->gart)
+-		return shim_kind_class(g_bos[i]->kind);
+-	return 1;
+-}
+-static int shim_class_starting_at(uint32_t addr)
+-{
+-	int i = shim_bo_index(addr + NVSHIM_VM_BASE);
+-	if(i >= 0 && g_bos[i]->vm == addr + NVSHIM_VM_BASE && !g_bos[i]->external && !g_bos[i]->gart)
+-		return shim_kind_class(g_bos[i]->kind);
+-	return 1;
+-}
+ static void shim_bo_register(struct shim_bo *b)
+ {
+ 	int i;
+--- a/mesa/mesa-25.1.x/src/gallium/frontends/nine/nine_ff.c
++++ b/mesa/mesa-25.1.x/src/gallium/frontends/nine/nine_ff.c
+@@ -884,7 +884,9 @@
+              */
+             ureg_DP3(ureg, tmp_y, ureg_negate(ureg_src(rHit)), cLDir); /* rho */
+             ureg_ADD(ureg, tmp_x, _Y(tmp), ureg_negate(cLPhi));
+-            ureg_MUL(ureg, tmp_x, _X(tmp), cLSDiv);
++            ureg_MUL(ureg, ureg_saturate(tmp_x), _X(tmp), cLSDiv);
++            /* outside phi the base is negative, and theta == phi gives inf: POW would return NaN */
++            ureg_MAX(ureg, tmp_x, _X(tmp), ureg_imm1f(ureg, 1e-6f));
+             ureg_POW(ureg, tmp_x, _X(tmp), cLFOff); /* spotAtten */
+             ureg_SGE(ureg, tmp_z, _Y(tmp), cLTht); /* if inside theta && phi */
+             ureg_SGE(ureg, tmp_y, _Y(tmp), cLPhi); /* if inside phi */
+@@ -1975,6 +1977,16 @@
+         memcpy(&dst[35 + l * 8].x, &light->Ambient, sizeof(light->Ambient));
+         nine_d3d_vector4_matrix_mul((D3DVECTOR *)&dst[36 + l * 8].x, &light->Position, GET_D3DTS(VIEW));
+         nine_d3d_vector3_matrix_mul((D3DVECTOR *)&dst[37 + l * 8].x, &light->Direction, GET_D3DTS(VIEW));
++        {
++            /* The direction may have any length: the spot test needs a unit vector. */
++            struct fvec4 *dir = &dst[37 + l * 8];
++            float len = sqrtf(dir->x * dir->x + dir->y * dir->y + dir->z * dir->z);
++            if (len > 0.0f) {
++                dir->x /= len;
++                dir->y /= len;
++                dir->z /= len;
++            }
++        }
+         dst[36 + l * 8].w = light->Type == D3DLIGHT_DIRECTIONAL ? 1e9f : light->Range;
+         dst[37 + l * 8].w = light->Falloff;
+         dst[38 + l * 8].x = cosf(light->Theta * 0.5f);
+--- a/mesa/mesa-25.1.x/src/gallium/frontends/nine/swapchain9.c
++++ b/mesa/mesa-25.1.x/src/gallium/frontends/nine/swapchain9.c
+@@ -290,7 +290,8 @@
+ #ifdef NV86_PROBE_DIRECT
+     nv86_direct = !strcmp(This->screen->get_name(This->screen), "NV86") &&
+                   !pParams->Windowed && pParams->BackBufferCount == 1 &&
+-                  pParams->SwapEffect == D3DSWAPEFFECT_DISCARD &&
++                  (pParams->SwapEffect == D3DSWAPEFFECT_DISCARD ||
++                   pParams->SwapEffect == D3DSWAPEFFECT_FLIP) &&
+                   multisample_type == D3DMULTISAMPLE_NONE &&
+                   pf == PIPE_FORMAT_B5G6R5_UNORM;
+     if (nv86_direct)
+@@ -807,8 +808,15 @@
+      * NineSwapChain9_Resize. Thus everything will get released,
+      * and it will switch back to not using separate presentation
+      * buffers. */
++    /* A FLIP back buffer rotates back to the application. If a software
++     * cursor or driver HUD appears, composite on a separate copy instead. */
++    struct NineDevice9 *overlay_device = This->base.device;
++    BOOL overlay_copy = This->params.SwapEffect == D3DSWAPEFFECT_FLIP &&
++        (overlay_device->hud ||
++         (overlay_device->cursor.software && overlay_device->cursor.visible &&
++          overlay_device->cursor.w));
+     if (!This->present_buffers[0] &&
+-        (target_width != resource->width0 || target_height != resource->height0)) {
++        (overlay_copy || pSourceRect || target_width != resource->width0 || target_height != resource->height0)) {
+         BOOL failure = false;
+ #ifndef VBOX_WITH_MESA3D_COMPILE
+         struct pipe_resource *new_resource[This->num_back_buffers];
+@@ -831,6 +839,8 @@
+                 if (new_handles[i])
+                     D3DWindowBuffer_release(This, new_handles[i]);
+             }
++            if (overlay_copy)
++                return D3DERR_OUTOFVIDEOMEMORY;
+         } else {
+             for (i = 0; i < This->num_back_buffers; i++) {
+                 D3DWindowBuffer_release(This, This->present_handles[i]);
+@@ -854,6 +864,12 @@
+         blit.src.box.y = 0;
+         blit.src.box.width = resource->width0;
+         blit.src.box.height = resource->height0;
++        if (pSourceRect) {
++            blit.src.box.x = CLAMP(source_rect.left, 0, (int)resource->width0 - 1);
++            blit.src.box.y = CLAMP(source_rect.top, 0, (int)resource->height0 - 1);
++            blit.src.box.width = CLAMP(source_rect.right - blit.src.box.x, 1, (int)resource->width0 - blit.src.box.x);
++            blit.src.box.height = CLAMP(source_rect.bottom - blit.src.box.y, 1, (int)resource->height0 - blit.src.box.y);
++        }
+ 
+         /* Reallocate a new presentation buffer if the target window
+          * size has changed */
+@@ -1151,14 +1167,15 @@
+         return hr;
+     }
+ 
+-    ID3DPresent_FrontBufferCopy(This->present, temp_handle);
++    hr = ID3DPresent_FrontBufferCopy(This->present, temp_handle);
+ 
+-    NineSurface9_CopyDefaultToMem(dest_surface, temp_surface);
++    if (SUCCEEDED(hr))
++        NineSurface9_CopyDefaultToMem(dest_surface, temp_surface);
+ 
+     ID3DPresent_DestroyD3DWindowBuffer(This->present, temp_handle);
+     NineUnknown_Destroy(NineUnknown(temp_surface));
+ 
+-    return D3D_OK;
++    return hr;
+ }
+ 
+ HRESULT NINE_WINAPI
+--- a/mesa/mesa-25.1.x/src/gallium/targets/wgl/wgl.c
++++ b/mesa/mesa-25.1.x/src/gallium/targets/wgl/wgl.c
+@@ -127,6 +127,11 @@
+                      int full)
+ {
+    LARGE_INTEGER now;
++   static int on = -1;
++   if (on < 0)
++      on = GetFileAttributesA("C:\\REMOTE\\N9TIME.ON") != 0xffffffff;
++   if (!on)
++      return;
+    if (!n9_data)
+       n9_data = VirtualAlloc(NULL, N9_SLOTS * sizeof(*n9_data),
+                              MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+@@ -305,6 +310,44 @@
+ }
+ 
+ 
++/* Where in the client area the next present goes (Direct3D's pDestRect), NULL = its origin. Set by MesaPresent. */
++const RECT *wgl_present_dst = NULL;
++
++#if defined(WIN9X) && !defined(NO_FBHDA) && defined(GALLIUM_NOUVEAU)
++/* The scanout surface as a pipe_resource, imported by the first present and again after a mode change. */
++static struct pipe_resource *front = NULL;
++
++/* What is on the screen now, from its top left corner, into res (Direct3D's GetFrontBuffer). */
++BOOL WINAPI
++MesaFrontCopy(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res)
++{
++   struct pipe_blit_info blit;
++   FBHDA_t *hda = FBHDA_setup();
++   if (!ctx || !res || !front || !hda || front->width0 != hda->width || front->height0 != hda->height)
++      return FALSE;
++   memset(&blit, 0, sizeof(blit));
++   blit.src.resource = front;
++   blit.src.format = front->format;
++   blit.dst.resource = res;
++   blit.dst.format = res->format;
++   blit.src.box.width = MIN2(front->width0, res->width0);
++   blit.src.box.height = MIN2(front->height0, res->height0);
++   blit.src.box.depth = 1;
++   blit.dst.box = blit.src.box;
++   blit.mask = PIPE_MASK_RGBA;
++   blit.filter = PIPE_TEX_FILTER_NEAREST;
++   ctx->blit(ctx, &blit);
++   ctx->flush(ctx, NULL, 0);
++   return TRUE;
++}
++#else
++BOOL WINAPI
++MesaFrontCopy(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res)
++{
++   return FALSE;
++}
++#endif
++
+ static void
+ wgl_present(struct pipe_screen *screen,
+             struct pipe_context *ctx,
+@@ -367,7 +410,6 @@
+        * CPU readback (1.1 MB through the uncached BAR per frame) any more.
+        * NVSHIM_CPU_PRESENT=1 keeps the old readback path. */
+       {
+-         static struct pipe_resource *front = NULL;
+          static int front_tried = 0;
+          static uint32_t attempts, source16, source32, dst16;
+          ++attempts;
+@@ -440,6 +482,10 @@
+                   POINT p1 = {wrect.left, wrect.top};
+                   POINT p2 = {wrect.right, wrect.bottom};
+                   int view_x, view_y, view_w, view_h, src_x = 0, src_y = 0;
++                  if (wgl_present_dst) {
++                     p1.x += wgl_present_dst->left;
++                     p1.y += wgl_present_dst->top;
++                  }
+                   ClientToScreen(hwnd, &p1);
+                   ClientToScreen(hwnd, &p2);
+                   view_x = p1.x; view_y = p1.y;
+--- a/mesa/mesa3d.mingw.def
++++ b/mesa/mesa3d.mingw.def
+@@ -23,6 +23,7 @@
+ 
+ 	MesaScreenCreate = MesaScreenCreate@12
+ 	MesaPresent = MesaPresent@24
++	MesaFrontCopy = MesaFrontCopy@12
+ 	MesaDimensions = MesaDimensions@28
+ 
+ 	OSMesaCreateContext = OSMesaCreateContext@8
+--- a/mesa/win9x/eight/d3d8to9_base.cpp
++++ b/mesa/win9x/eight/d3d8to9_base.cpp
+@@ -6,11 +6,8 @@
+ #include "d3d8to9.hpp"
+ 
+ static const D3DFORMAT AdapterFormats[] = {
+-	D3DFMT_A8R8G8B8,
+ 	D3DFMT_X8R8G8B8,
+-	D3DFMT_R5G6B5,
+-	D3DFMT_X1R5G5B5,
+-	D3DFMT_A1R5G5B5
++	D3DFMT_R5G6B5
+ };
+ 
+ Direct3D8::Direct3D8(IDirect3D9 *ProxyInterface) :
+--- a/mesa/win9x/eight/d3d8to9.cpp
++++ b/mesa/win9x/eight/d3d8to9.cpp
+@@ -122,7 +122,7 @@
+ {
+   HRESULT ret;
+ 
+-  if (!pixelshader)
++  if (!pixelshader || !D3DXAssembleShader || !D3DXDisassembleShader)   /* see ConvertCaps */
+       return E_FAIL;
+ 
+   if (reserved1)
+@@ -146,7 +146,7 @@
+ {
+   HRESULT ret;
+ 
+-  if (!vertexshader)
++  if (!vertexshader || !D3DXAssembleShader || !D3DXDisassembleShader)
+       return E_FAIL;
+ 
+   if (reserved1 || reserved2)
+--- a/mesa/win9x/eight/d3d8to9_device.cpp
++++ b/mesa/win9x/eight/d3d8to9_device.cpp
+@@ -438,6 +438,96 @@
+ 
+ 	return D3D_OK;
+ }
++// D3DX 9 checks rules that Direct3D 8 drivers never enforced (two constants in one instruction, unset components).
++static HRESULT AssembleShader(const std::string &Source, ID3DXBuffer **Assembly, ID3DXBuffer **ErrorBuffer)
++{
++	HRESULT hr = D3DXAssembleShader(Source.data(), static_cast<UINT>(Source.size()), nullptr, nullptr, D3DXASM_FLAGS, Assembly, ErrorBuffer);
++	if (SUCCEEDED(hr))
++		return hr;
++	if (*ErrorBuffer != nullptr)
++		(*ErrorBuffer)->Release();
++	*ErrorBuffer = nullptr;
++	return D3DXAssembleShader(Source.data(), static_cast<UINT>(Source.size()), nullptr, nullptr, D3DXASM_SKIPVALIDATION, Assembly, ErrorBuffer);
++}
++
++// Copies whose destination is in system memory, or whose source is a managed texture, have no Direct3D 9 call.
++// Both surfaces have the same format. Render targets are read through GetRenderTargetData.
++static bool BlockBytes(D3DFORMAT Format, UINT &Block, UINT &Bytes)
++{
++	Block = 1;
++	switch (static_cast<DWORD>(Format))
++	{
++	case D3DFMT_DXT1:
++		Block = 4; Bytes = 8; return true;
++	case D3DFMT_DXT2: case D3DFMT_DXT3: case D3DFMT_DXT4: case D3DFMT_DXT5:
++		Block = 4; Bytes = 16; return true;
++	case D3DFMT_A8R8G8B8: case D3DFMT_X8R8G8B8: case D3DFMT_A2B10G10R10: case D3DFMT_G16R16:
++	case D3DFMT_X8L8V8U8: case D3DFMT_Q8W8V8U8: case D3DFMT_V16U16: case D3DFMT_A2W10V10U10:
++		Bytes = 4; return true;
++	case D3DFMT_R5G6B5: case D3DFMT_X1R5G5B5: case D3DFMT_A1R5G5B5: case D3DFMT_A4R4G4B4: case D3DFMT_X4R4G4B4:
++	case D3DFMT_A8R3G3B2: case D3DFMT_A8P8: case D3DFMT_A8L8: case D3DFMT_V8U8: case D3DFMT_L6V5U5:
++		Bytes = 2; return true;
++	case D3DFMT_R3G3B2: case D3DFMT_A8: case D3DFMT_P8: case D3DFMT_L8: case D3DFMT_A4L4:
++		Bytes = 1; return true;
++	default:
++		return false;
++	}
++}
++static HRESULT CopyLocked(IDirect3DSurface9 *From, const RECT &FromRect, IDirect3DSurface9 *To, LONG X, LONG Y, D3DFORMAT Format)
++{
++	UINT Block, Bytes;
++	if (!BlockBytes(Format, Block, Bytes) || FromRect.right <= FromRect.left || FromRect.bottom <= FromRect.top ||
++		FromRect.left % Block || FromRect.top % Block || X % Block || Y % Block)
++		return D3DERR_INVALIDCALL;
++	const UINT Width = FromRect.right - FromRect.left, Height = FromRect.bottom - FromRect.top;
++	const RECT ToRect = { X, Y, static_cast<LONG>(X + Width), static_cast<LONG>(Y + Height) };
++	D3DLOCKED_RECT Source, Destination;
++	HRESULT hr = From->LockRect(&Source, &FromRect, D3DLOCK_READONLY);
++	if (FAILED(hr))
++		return hr;
++	hr = To->LockRect(&Destination, &ToRect, 0);
++	if (SUCCEEDED(hr))
++	{
++		for (UINT Row = 0; Row < (Height + Block - 1) / Block; Row++)
++			memcpy(static_cast<BYTE *>(Destination.pBits) + Row * Destination.Pitch,
++				static_cast<const BYTE *>(Source.pBits) + Row * Source.Pitch, (Width + Block - 1) / Block * Bytes);
++		To->UnlockRect();
++	}
++	From->UnlockRect();
++	return hr;
++}
++static HRESULT CopyThroughMemory(IDirect3DDevice9 *Device, IDirect3DSurface9 *From, const D3DSURFACE_DESC &FromDesc, const RECT &FromRect,
++	IDirect3DSurface9 *To, const D3DSURFACE_DESC &ToDesc, LONG X, LONG Y)
++{
++	IDirect3DSurface9 *Read = nullptr, *Upload = nullptr;
++	HRESULT hr = D3D_OK;
++	if (FromDesc.Pool == D3DPOOL_DEFAULT)
++	{
++		if (!(FromDesc.Usage & D3DUSAGE_RENDERTARGET) || FromDesc.MultiSampleType != D3DMULTISAMPLE_NONE)
++			return D3DERR_INVALIDCALL;
++		hr = Device->CreateOffscreenPlainSurface(FromDesc.Width, FromDesc.Height, FromDesc.Format, D3DPOOL_SYSTEMMEM, &Read, nullptr);
++		if (SUCCEEDED(hr))
++			hr = Device->GetRenderTargetData(From, Read);
++	}
++	if (SUCCEEDED(hr) && ToDesc.Pool == D3DPOOL_DEFAULT)
++	{
++		const LONG Width = FromRect.right - FromRect.left, Height = FromRect.bottom - FromRect.top;
++		const RECT Whole = { 0, 0, Width, Height };
++		const POINT At = { X, Y };
++		hr = Device->CreateOffscreenPlainSurface(Width, Height, ToDesc.Format, D3DPOOL_SYSTEMMEM, &Upload, nullptr);
++		if (SUCCEEDED(hr))
++			hr = CopyLocked(Read ? Read : From, FromRect, Upload, 0, 0, FromDesc.Format);
++		if (SUCCEEDED(hr))
++			hr = Device->UpdateSurface(Upload, &Whole, To, &At);
++	}
++	else if (SUCCEEDED(hr))
++		hr = CopyLocked(Read ? Read : From, FromRect, To, X, Y, FromDesc.Format);
++	if (Upload)
++		Upload->Release();
++	if (Read)
++		Read->Release();
++	return hr;
++}
+ HRESULT STDMETHODCALLTYPE Direct3DDevice8::CopyRects(IDirect3DSurface8 *pSourceSurface, const RECT *pSourceRectsArray, UINT cRects, IDirect3DSurface8 *pDestinationSurface, const POINT *pDestPointsArray)
+ {
+ 	if (pSourceSurface == nullptr || pDestinationSurface == nullptr || pSourceSurface == pDestinationSurface)
+@@ -499,8 +589,9 @@
+ 
+ 		if (SourceDesc.Pool == D3DPOOL_MANAGED || DestinationDesc.Pool != D3DPOOL_DEFAULT)
+ 		{
+-			hr = D3DERR_INVALIDCALL;
+-			if (D3DXLoadSurfaceFromSurface != nullptr)
++			hr = CopyThroughMemory(ProxyInterface, pSourceSurfaceImpl->GetProxyInterface(), SourceDesc, SourceRect,
++				pDestinationSurfaceImpl->GetProxyInterface(), DestinationDesc, DestinationRect.left, DestinationRect.top);
++			if (FAILED(hr) && D3DXLoadSurfaceFromSurface != nullptr)
+ 			{
+ 				if (SUCCEEDED(D3DXLoadSurfaceFromSurface(pDestinationSurfaceImpl->GetProxyInterface(), nullptr, &DestinationRect, pSourceSurfaceImpl->GetProxyInterface(), nullptr, &SourceRect, D3DX_FILTER_NONE, 0)))
+ 				{
+@@ -1410,7 +1501,7 @@
+ 
+ 		if (D3DXAssembleShader != nullptr)
+ 		{
+-			hr = D3DXAssembleShader(SourceCode.data(), static_cast<UINT>(SourceCode.size()), nullptr, nullptr, D3DXASM_FLAGS, &Assembly, &ErrorBuffer);
++			hr = AssembleShader(SourceCode, &Assembly, &ErrorBuffer);
+ 		}
+ 		else
+ 		{
+@@ -2059,7 +2150,7 @@
+ 
+ 	if (D3DXAssembleShader != nullptr)
+ 	{
+-		hr = D3DXAssembleShader(SourceCode.data(), static_cast<UINT>(SourceCode.size()), nullptr, nullptr, D3DXASM_FLAGS, &Assembly, &ErrorBuffer);
++		hr = AssembleShader(SourceCode, &Assembly, &ErrorBuffer);
+ 	}
+ 	else
+ 	{
+--- a/mesa/win9x/eight/d3d8types.cpp
++++ b/mesa/win9x/eight/d3d8types.cpp
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include "d3d8types.hpp"
++#include "d3dx9.hpp"
+ #include <assert.h>
+ #include <algorithm>
+ 
+@@ -90,6 +91,16 @@
+ 	Output.VertexShaderVersion = D3DVS_VERSION(1, 1);
+ 	// D3D8 can only handle up to 256 for MaxVertexShaderConst
+ 	Output.MaxVertexShaderConst = std::min(256ul, Input.MaxVertexShaderConst);
++
++	// D3D8 shaders are rewritten as text and assembled by d3dx9_31.dll. Without it
++	// the program must see a card without shaders instead of a failing CreateVertexShader.
++	if (D3DXAssembleShader == nullptr || D3DXDisassembleShader == nullptr)
++	{
++		Output.PixelShaderVersion = D3DPS_VERSION(0, 0);
++		Output.VertexShaderVersion = D3DVS_VERSION(0, 0);
++		Output.MaxVertexShaderConst = 0;
++		Output.MaxPixelShaderValue = 0;
++	}
+ }
+ 
+ void ConvertVolumeDesc(D3DVOLUME_DESC &Input, D3DVOLUME_DESC8 &Output)
+--- a/mesa/win9x/nine/mesa99.c
++++ b/mesa/win9x/nine/mesa99.c
+@@ -41,6 +41,7 @@
+ MesaScreenCreateH MesaScreenCreateProc = NULL;
+ MesaPresentH MesaPresentProc = NULL;
+ MesaDimensionsH MesaDimensionsProc = NULL;
++MesaFrontCopyH MesaFrontCopyProc = NULL;
+ 
+ INineNine *nineInst = NULL;
+ static CRITICAL_SECTION nine_if_cs;
+@@ -125,6 +126,7 @@
+ 		TRY_LOAD_FUNC(MesaScreenCreate)
+ 		TRY_LOAD_FUNC(MesaPresent)
+ 		TRY_LOAD_FUNC(MesaDimensions)
++		TRY_LOAD_FUNC(MesaFrontCopy)
+ 	}
+ 	
+ 	*OutHMesa = hMesaTest;
+@@ -251,6 +253,34 @@
+ 	return MESA99_ADAPTER_CNT;
+ }
+ 
++/* The name and PCI IDs Windows has for the primary display, as Microsoft's
++ * Direct3D reports them: "PCI\\VEN_10DE&DEV_0429&SUBSYS_20D817AA&REV_A1". */
++static DWORD nv86_hex_after(const char *s, const char *tag)
++{
++	const char *p = strstr(s, tag);
++	return p ? strtoul(p + strlen(tag), NULL, 16) : 0;
++}
++static void nv86_display_ids(D3DADAPTER_IDENTIFIER9 *id)
++{
++	DISPLAY_DEVICEA dd;
++	DWORD i;
++	for(i = 0; i < 16; i++)
++	{
++		memset(&dd, 0, sizeof(dd));
++		dd.cb = sizeof(dd);
++		if(!EnumDisplayDevicesA(NULL, i, &dd, 0)) break;
++		if(!(dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE)) continue;
++		strncpy(id->Description, (const char *)dd.DeviceString, sizeof(id->Description) - 1);
++		if(nv86_hex_after((const char *)dd.DeviceID, "VEN_") == 0x10DE)
++		{
++			id->DeviceId = nv86_hex_after((const char *)dd.DeviceID, "DEV_");
++			id->SubSysId = nv86_hex_after((const char *)dd.DeviceID, "SUBSYS_");
++			id->Revision = nv86_hex_after((const char *)dd.DeviceID, "REV_");
++		}
++		break;
++	}
++}
++
+ HRESULT WINAPI NineNine_GetAdapterIdentifier(INineNine *This, UINT Adapter, DWORD Flags, D3DADAPTER_IDENTIFIER9 *pIdentifier)
+ {
+ 	if(Adapter > NineNine_GetAdapterCount(This))
+@@ -264,10 +294,14 @@
+ 	memset(&pIdentifier->Description[0], 0, sizeof(pIdentifier->Description));
+ 	memset(&pIdentifier->DeviceName[0], 0, sizeof(pIdentifier->DeviceName));
+ 	
+-	strcpy(pIdentifier->Driver, "mesa99.dll");
+-	strcpy(pIdentifier->Description, "Mesa Nine");
++	strcpy(pIdentifier->Driver, "nvnine8.dll");
++	pIdentifier->VendorId = 0x10DE;
++	pIdentifier->DeviceId = 0x0429;
++	pIdentifier->SubSysId = 0;
++	pIdentifier->Revision = 0;
++	nv86_display_ids(pIdentifier);
+ 	
+-	if(This->screen)
++	if(!pIdentifier->Description[0] && This->screen)
+ 	{
+ 		/* it's good idea to add mesa driver name to adapter name, but it need to be shorter */
+ 		const char *driver_name = This->screen->get_name(This->screen);
+@@ -290,7 +324,7 @@
+ 				sep = sep_2;
+ 		}
+ 
+-		strcat(pIdentifier->Description, " (");
++		strcpy(pIdentifier->Description, "Mesa Nine (");
+ 		if(sep == NULL)
+ 		{
+ 			strcat(pIdentifier->Description, driver_name);
+@@ -310,10 +344,6 @@
+ 	
+ 	pIdentifier->DriverVersionLowPart  = (MESA9X_PATCH << 16) | MESA9X_BUILD;
+ 	pIdentifier->DriverVersionHighPart = (MESA9X_MAJOR << 16) | MESA9X_MINOR;
+-	pIdentifier->VendorId = 0x15AD;
+-	pIdentifier->DeviceId = 0x0405;
+-	pIdentifier->SubSysId = 0x040515AD;
+-	pIdentifier->Revision = 0;
+ 	memcpy(&pIdentifier->DeviceIdentifier, &IID_NineAdaper, sizeof(GUID));
+ 	pIdentifier->WHQLLevel = 0;
+ 	
+--- a/mesa/win9x/nine/mesa99.h
++++ b/mesa/win9x/nine/mesa99.h
+@@ -1,45 +1,46 @@
+-#ifndef __MESA99_H__INCLUDED__
+-#define __MESA99_H__INCLUDED__
+-
+-#include "wgl/pipe_access.h"
+-
+-typedef struct _INineNine
+-{
+-	IDirect3D9Ex base;
+-	LONG refcount;
+-	struct d3dadapter9_context ctx;
+-	ID3DAdapter9 *adapter9;
+-	struct pipe_screen *screen;
+-	struct stw_context *gdi_ctx;
+-} INineNine;
+-
+-HRESULT ID3DPresentGroup_new(INineNine *nine, HWND hFocusWindow, ID3DPresentGroup **pp);
+-
+-extern MesaScreenCreateH MesaScreenCreateProc;
+-extern MesaPresentH MesaPresentProc;
+-extern MesaDimensionsH MesaDimensionsProc;
+-
+-void nine_lock_proc();
+-void nine_unlock_proc();
+-void nine_restore_screen();
+-
+-#define nine_lock() do{mesa99_dbg("-> lock");nine_lock_proc();}while(0)
+-#define nine_unlock() do{mesa99_dbg("<- unlock");nine_lock_proc();}while(0)
+-
+-extern volatile BOOL wine_hook_disabled;
+-
+-BOOL nine_init();
+-void nine_deinit();
+-
+-BOOL mesa99_init();
+-void mesa99_cleanup();
+-
+-void mesa99_printf(const char *file, const char *fn, int line, const char *fmt, ...);
+-
+-#ifdef DEBUG
+-#define mesa99_dbg(_fmt, ...) mesa99_printf(__FILE__, __FUNCTION__, __LINE__, _fmt __VA_OPT__(,) __VA_ARGS__)
+-#else
+-#define mesa99_dbg(_fmt, ...) do{}while(0)
+-#endif
+-
+-#endif /* __MESA99_H__INCLUDED__ */
++#ifndef __MESA99_H__INCLUDED__
++#define __MESA99_H__INCLUDED__
++
++#include "wgl/pipe_access.h"
++
++typedef struct _INineNine
++{
++	IDirect3D9Ex base;
++	LONG refcount;
++	struct d3dadapter9_context ctx;
++	ID3DAdapter9 *adapter9;
++	struct pipe_screen *screen;
++	struct stw_context *gdi_ctx;
++} INineNine;
++
++HRESULT ID3DPresentGroup_new(INineNine *nine, HWND hFocusWindow, ID3DPresentGroup **pp);
++
++extern MesaScreenCreateH MesaScreenCreateProc;
++extern MesaPresentH MesaPresentProc;
++extern MesaDimensionsH MesaDimensionsProc;
++extern MesaFrontCopyH MesaFrontCopyProc;
++
++void nine_lock_proc();
++void nine_unlock_proc();
++void nine_restore_screen();
++
++#define nine_lock() do{mesa99_dbg("-> lock");nine_lock_proc();}while(0)
++#define nine_unlock() do{mesa99_dbg("<- unlock");nine_lock_proc();}while(0)
++
++extern volatile BOOL wine_hook_disabled;
++
++BOOL nine_init();
++void nine_deinit();
++
++BOOL mesa99_init();
++void mesa99_cleanup();
++
++void mesa99_printf(const char *file, const char *fn, int line, const char *fmt, ...);
++
++#ifdef DEBUG
++#define mesa99_dbg(_fmt, ...) mesa99_printf(__FILE__, __FUNCTION__, __LINE__, _fmt __VA_OPT__(,) __VA_ARGS__)
++#else
++#define mesa99_dbg(_fmt, ...) do{}while(0)
++#endif
++
++#endif /* __MESA99_H__INCLUDED__ */
+--- a/mesa/win9x/nine/nine_present.c
++++ b/mesa/win9x/nine/nine_present.c
+@@ -361,12 +361,9 @@
+ static HRESULT WINAPI DRIPresent_FrontBufferCopy(ID3DPresentM99 *This, struct D3DWindowBuffer *buffer)
+ {
+ 	mesa99_dbg("enter");
+-#ifdef IMPLEMENT
+-	if (PRESENTHelperCopyFront(This->gdi_display, buffer->present_pixmap_priv))
++	if (buffer && MesaFrontCopyProc && MesaFrontCopyProc(buffer->screen, buffer->ctx, buffer->res))
+ 		return D3D_OK;
+-	else
+-#endif
+-	return D3D_OK;
++	return D3DERR_DRIVERINTERNALERROR;
+ }
+ 
+ struct d3d_drawable *get_d3d_drawable(HWND hwnd)
+--- a/mesa/win9x/wgl/pipe_access.h
++++ b/mesa/win9x/wgl/pipe_access.h
+@@ -1,22 +1,25 @@
+-#ifndef PIPE_ACCESS_H
+-#define PIPE_ACCESS_H
+-
+-#ifdef __cplusplus
+-extern "C" {
+-#endif
+-
+-#define MESA_SCREEN_USE_TGSI 1
+-
+-BOOL WINAPI MesaDimensions(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res, int *pWidth, int *pHeight, int *pBpp, int *pPitch);
+-BOOL WINAPI MesaScreenCreate(HDC hdc, struct pipe_screen **pScreen, DWORD flags);
+-BOOL WINAPI MesaPresent(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res, HDC dc, const RECT *pSrcRest, const RECT *pDstRect);
+-
+-typedef BOOL (WINAPI *MesaScreenCreateH)(HDC hdc, struct pipe_screen **pScreen, DWORD flags);
+-typedef BOOL (WINAPI *MesaPresentH)(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res, HDC dc, const RECT *pSrcRest, const RECT *pDstRect);
+-typedef BOOL (WINAPI *MesaDimensionsH)(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res, int *pWidth, int *pHeight, int *pBpp, int *pPitch);
+-
+-#ifdef __cplusplus
+-}
+-#endif
+-
+-#endif
++#ifndef PIPE_ACCESS_H
++#define PIPE_ACCESS_H
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define MESA_SCREEN_USE_TGSI 1
++
++BOOL WINAPI MesaDimensions(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res, int *pWidth, int *pHeight, int *pBpp, int *pPitch);
++BOOL WINAPI MesaScreenCreate(HDC hdc, struct pipe_screen **pScreen, DWORD flags);
++BOOL WINAPI MesaPresent(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res, HDC dc, const RECT *pSrcRest, const RECT *pDstRect);
++
++BOOL WINAPI MesaFrontCopy(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res);
++
++typedef BOOL (WINAPI *MesaFrontCopyH)(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res);
++typedef BOOL (WINAPI *MesaScreenCreateH)(HDC hdc, struct pipe_screen **pScreen, DWORD flags);
++typedef BOOL (WINAPI *MesaPresentH)(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res, HDC dc, const RECT *pSrcRest, const RECT *pDstRect);
++typedef BOOL (WINAPI *MesaDimensionsH)(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res, int *pWidth, int *pHeight, int *pBpp, int *pPitch);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+--- a/mesa/win9x/wgl/wglpipe.c
++++ b/mesa/win9x/wgl/wglpipe.c
+@@ -1,84 +1,89 @@
+-#include <windows.h>
+-
+-#define WGL_WGLEXT_PROTOTYPES
+-
+-#include <GL/gl.h>
+-#include <GL/wglext.h>
+-
+-#include "util/u_debug.h"
+-#include "stw_winsys.h"
+-#include "stw_device.h"
+-#include "gdi/gdi_sw_winsys.h"
+-#include "pipe/p_screen.h"
+-#include "pipe/p_context.h"
+-
+-#include "stw_context.h"
+-
+-#ifdef GALLIUM_SOFTPIPE
+-#include "softpipe/sp_texture.h"
+-#include "softpipe/sp_screen.h"
+-#include "softpipe/sp_public.h"
+-
+-extern int sp_debug;
+-#endif
+-
+-#ifdef GALLIUM_LLVMPIPE
+-#include "llvmpipe/lp_texture.h"
+-#include "llvmpipe/lp_screen.h"
+-#include "llvmpipe/lp_public.h"
+-#endif
+-
+-#include "gdi/gdi_sw_winsys.h"
+-
+-#include "pipe_access.h"
+-
+-#ifdef WIN9X
+-#include "vramcpy.h"
+-#endif
+-
+-#include "wrapper/wrapper_sw_winsys.h"
+-
+-extern struct stw_winsys stw_winsys;
+-
+-BOOL WINAPI MesaScreenCreate(HDC hdc, struct pipe_screen **pScreen, DWORD flags)
+-{
+-	struct pipe_screen *screen = stw_winsys.create_screen(hdc);
+-	if(screen)
+-	{
+-		const char *type_name = screen->get_name(screen);
+-		*pScreen = screen;
+-		
+-		switch(flags)
+-		{
+-			case MESA_SCREEN_USE_TGSI:
+-#if MESA_MAJOR < 24
+-				#ifdef GALLIUM_LLVMPIPE
+-					if(strncmp(type_name, "llvmpipe", 8) == 0)
+-					{
+-						llvmpipe_screen(screen)->use_tgsi = 1;
+-					}
+-				#endif
+-				
+-				#ifdef GALLIUM_SOFTPIPE
+-					if(strcmp(type_name, "softpipe") == 0)
+-					{
+-						sp_debug |= SP_DBG_USE_TGSI;
+-					}
+-				#endif
+-#endif
+-				break;
+-		}
+-		
+-		return TRUE;
+-	}
+-	
+-	return FALSE;
+-}
+-
+-BOOL WINAPI MesaPresent(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res,
+-	HDC dc, const RECT *pSrcRest, const RECT *pDstRect)
+-{
+-	stw_winsys.present(screen, ctx, res, dc);
+-	
+-	return TRUE;
+-}
++#include <windows.h>
++
++#define WGL_WGLEXT_PROTOTYPES
++
++#include <GL/gl.h>
++#include <GL/wglext.h>
++
++#include "util/u_debug.h"
++#include "stw_winsys.h"
++#include "stw_device.h"
++#include "gdi/gdi_sw_winsys.h"
++#include "pipe/p_screen.h"
++#include "pipe/p_context.h"
++
++#include "stw_context.h"
++
++#ifdef GALLIUM_SOFTPIPE
++#include "softpipe/sp_texture.h"
++#include "softpipe/sp_screen.h"
++#include "softpipe/sp_public.h"
++
++extern int sp_debug;
++#endif
++
++#ifdef GALLIUM_LLVMPIPE
++#include "llvmpipe/lp_texture.h"
++#include "llvmpipe/lp_screen.h"
++#include "llvmpipe/lp_public.h"
++#endif
++
++#include "gdi/gdi_sw_winsys.h"
++
++#include "pipe_access.h"
++
++#ifdef WIN9X
++#include "vramcpy.h"
++#endif
++
++#include "wrapper/wrapper_sw_winsys.h"
++
++extern struct stw_winsys stw_winsys;
++
++BOOL WINAPI MesaScreenCreate(HDC hdc, struct pipe_screen **pScreen, DWORD flags)
++{
++	struct pipe_screen *screen = stw_winsys.create_screen(hdc);
++	if(screen)
++	{
++		const char *type_name = screen->get_name(screen);
++		*pScreen = screen;
++		
++		switch(flags)
++		{
++			case MESA_SCREEN_USE_TGSI:
++#if MESA_MAJOR < 24
++				#ifdef GALLIUM_LLVMPIPE
++					if(strncmp(type_name, "llvmpipe", 8) == 0)
++					{
++						llvmpipe_screen(screen)->use_tgsi = 1;
++					}
++				#endif
++				
++				#ifdef GALLIUM_SOFTPIPE
++					if(strcmp(type_name, "softpipe") == 0)
++					{
++						sp_debug |= SP_DBG_USE_TGSI;
++					}
++				#endif
++#endif
++				break;
++		}
++		
++		return TRUE;
++	}
++	
++	return FALSE;
++}
++
++BOOL WINAPI MesaPresent(struct pipe_screen *screen, struct pipe_context *ctx, struct pipe_resource *res,
++	HDC dc, const RECT *pSrcRest, const RECT *pDstRect)
++{
++	/* Nine has cut and scaled the picture to the size of the destination
++	 * rectangle already; only its place is left to do. */
++	extern const RECT *wgl_present_dst;
++	wgl_present_dst = pDstRect;
++	stw_winsys.present(screen, ctx, res, dc);
++	wgl_present_dst = NULL;
++	
++	return TRUE;
++}

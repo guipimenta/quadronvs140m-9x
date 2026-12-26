@@ -1,0 +1,12 @@
+--- a/drv/nvshim.c
++++ b/drv/nvshim.c
+@@ -1820,6 +1820,9 @@
+ 		}
+ 		i += 1 + n;
+ 	}
++	/* The stream ends between the indices of a draw and its VERTEX_END_GL: this kick already reads the arrays. The flag
++	 * stays set for the kick with the end, whose remaining indices read them too. */
++	if(s->va_indexed) shim_va_draw(0, 0, 1, verify);
+ }
+ static void shim_refresh_queries(const uint32_t *m, uint32_t count)
+ {

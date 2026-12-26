@@ -1,4 +1,4 @@
-"""Measure active gameplay by full 640x480 display transfers, without instrumenting the HAL."""
+"""Measure active gameplay by counting verified full-screen display transfers."""
 import argparse
 import csv
 from pathlib import Path
@@ -7,13 +7,17 @@ import sys
 from phase2_report import route_marks
 
 PIXELS = 640 * 480
+MODES = {'640x480': PIXELS, '800x600': 800 * 600}
 
 
 def diff(a, b, key):
     return (b[key] - a[key]) & 0xffffffff
 
 
-def report(folder, sections=None, *, unrounded=False):
+def report(folder, sections=None, *, unrounded=False, resolution='640x480'):
+    # Use the independently verified mode. Inferring it from the counter
+    # would let a partial transfer masquerade as a complete frame.
+    pixels = MODES[resolution]
     events = route_marks(folder)
     if folder.name not in ('bridge_active', 'street_active'):
         raise ValueError(f'{folder}: unsupported scene')
@@ -40,8 +44,8 @@ def report(folder, sections=None, *, unrounded=False):
         if a['qpc1'] >= b['qpc0']:
             raise ValueError(f'{folder}: overlapping timestamp samples')
         count = diff(a,b,'count')
-        if (count > 500 or count != diff(a,b,'fast') or b['last'] != PIXELS
-                or diff(a,b,'pixels') != PIXELS * count):
+        if (count > 500 or count != diff(a,b,'fast') or b['last'] != pixels
+                or diff(a,b,'pixels') != pixels * count):
             raise ValueError(f'{folder}: non-frame display transfer near {b["target"]} ms')
     first, last = rows[0], rows[-1]
     if folder.name == 'street_active':
@@ -76,6 +80,7 @@ def report(folder, sections=None, *, unrounded=False):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('runs', type=Path, nargs='+')
+    p.add_argument('--resolution', choices=MODES, default='640x480')
     p.add_argument('--sections', action='store_true', help='compare two runs in consecutive intervals')
     args = p.parse_args()
     if args.sections and (len(args.runs)!=2 or args.runs[0].name==args.runs[1].name):
@@ -90,7 +95,8 @@ if __name__ == '__main__':
             signature = [e[2:] for e in route_marks(folder)]
             if signatures.setdefault(scene,signature) != signature:
                 raise ValueError('route inputs changed')
-            values = report(folder, intervals[run.name] if args.sections else None)
+            values = report(folder, intervals[run.name] if args.sections else None,
+                            resolution=args.resolution)
             if args.sections:
                 continue
             if writer is None:

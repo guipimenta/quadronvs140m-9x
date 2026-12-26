@@ -1,0 +1,312 @@
+commit a39640f57bc357df3808b500604686cdb37b112a
+Author: guipimenta <pimenta14@gmail.com>
+Date:   Fri Dec 25 20:59:26 2026 +0800
+
+    Shim: keep index buffer packets whole when the command batch is full
+    
+    nouveau_pushbuf_data() took one header word off a full batch, but Mesa's
+    BEGIN_NL50 writes two (header, count). The orphaned header swallowed the
+    shim's own fence as its count. The path for a buffer without a CPU copy
+    submitted between header and data in the same way, and sent no data at all.
+    Now the whole header moves with its data, data larger than a batch goes out
+    as several packets, and a buffer without a CPU copy is read back from VRAM.
+    
+    The fake GPU, the shim's own stream walks and nvkick_decode.py now know the
+    long non-incrementing header, and refuse headers with stray bits. Before,
+    the walks read the indices as methods: false KICK WARN lines and wrong
+    flush ranges.
+    
+    Tests: tools/remote/phase16_index_test.py (native, compares the data) and
+    tools/qemu98/index_fake_run.py with idxtest.c (Mesa under Wine and the fake
+    GPU). Both fail with the old function. build_phase16.sh builds this on top
+    of the 3134 patch set as 3135. Not run on the T61.
+    
+    Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/driver/vmdisp9x-nv/nvshim.c b/driver/vmdisp9x-nv/nvshim.c
+index abcc4ed..3690282 100644
+--- a/driver/vmdisp9x-nv/nvshim.c
++++ b/driver/vmdisp9x-nv/nvshim.c
+@@ -212,6 +212,37 @@ void nvshim_trace(const char *label, unsigned n, const uint32_t *v) { nvshim_log
+ #define NVLOG3(l,a,b,c)
+ #endif
+ 
++/* One packet header of a method stream. Returns its length in words (1 or 2)
++ * and sets the data count, or returns 0 when the word is not a header.
++ * The usual form keeps an 11-bit count in bits 18-28 (type 0 incrementing,
++ * type 2 not) and has bits 16-17 clear. The long form (nv50_winsys.h
++ * BEGIN_NL50, index data out of a buffer object) has 0x0003 in its high half,
++ * never increments, and its count is the NEXT word. *n is 0 when that word is
++ * missing: the caller's length check fails on the header itself. */
++static uint32_t shim_packet(const uint32_t *m, uint32_t left, int *inc, uint32_t *n)
++{
++	uint32_t h = m[0], typ = h >> 29;
++	*inc = typ == 0;
++	*n = (h >> 18) & 0x7ff;
++	if((h & 3) || (typ != 0 && typ != 2)) return 0;
++	if((h >> 16) == 3)
++	{
++		*inc = 0;
++		*n = left > 1 ? m[1] : 0;
++		return 2;
++	}
++	return (h & 0x30000UL) ? 0 : 1;
++}
++/* The whole length of a long packet, for the walks that only skip its data;
++ * 0 = not a long packet. One that runs past the end takes all that is left. */
++static uint32_t shim_long_packet(const uint32_t *m, uint32_t left)
++{
++	int inc;
++	uint32_t n;
++	if((m[0] >> 16) != 3 || shim_packet(m, left, &inc, &n) != 2) return 0;
++	return (left < 2 || n > left - 2) ? left : n + 2;
++}
++
+ /* Submit a method-dword stream to the persistent channel (one kick). */
+ /* ========================= NVSHIM_FAKE: in-process GPU stand-in ========
+  * Set NVSHIM_FAKE=1 in the environment and the shim never opens the VxD: VRAM
+@@ -365,8 +396,6 @@ static int fake_class_is_gfx(uint32_t c)
+ 	return 0;
+ }
+ 
+-/* Walk one kick like the puller would. Returns 0 when it would stall (and
+- * logs why: which dword, which value), 1 when it runs through. */
+ /* 3122: an asynchronous fake submit does not write its QUERYs at once: they
+  * wait in this queue (tagged with the submit number) and land two submits
+  * later, or at OP_NV_GPU_IDLE / a synchronous submit - a GPU that lags behind
+@@ -400,17 +429,19 @@ static void fake_retire(uint32_t keep)   /* apply the queued writes of all but t
+ 	}
+ 	g_fake_nq = j;
+ }
++/* Walk one kick like the puller would. Returns 0 when it would stall (and
++ * logs why: which dword, which value), 1 when it runs through. */
+ static int fake_run(const uint32_t *m, uint32_t count)
+ {
+ 	uint32_t i = 0, qaddr = 0, qseq = 0;
+ 	while(i < count)
+ 	{
+-		uint32_t h = m[i], typ = h >> 29, subc = (h >> 13) & 7, mthd = h & 0x1ffc, n = (h >> 18) & 0x7ff, k;
++		uint32_t h = m[i], subc = (h >> 13) & 7, mthd = h & 0x1ffc, n, k;
+ 		int inc;
+-		if(typ == 0) inc = 1; else if(typ == 2) inc = 0;
+-		else { NVLOG3("FAKE WEDGE bad header dword/value/type", i, h, typ); return 0; }
+-		if(i + 1 + n > count) { NVLOG3("FAKE WEDGE truncated header dword/value/count", i, h, n); return 0; }
+-		if(mthd == 0 && n == 1)
++		const uint32_t hw = shim_packet(m + i, count - i, &inc, &n);
++		if(!hw) { NVLOG3("FAKE WEDGE bad header dword/value/type", i, h, h >> 29); return 0; }
++		if(hw > count - i || n > count - i - hw) { NVLOG3("FAKE WEDGE truncated header dword/value/count", i, h, n); return 0; }
++		if(hw == 1 && mthd == 0 && n == 1)
+ 		{
+ 			if(!fake_handle_bound(m[i + 1])) { NVLOG3("FAKE WEDGE SET_OBJECT unbound handle dword/subch/handle", i, subc, m[i + 1]); return 0; }
+ 			g_fake_sub[subc] = m[i + 1];
+@@ -420,9 +451,9 @@ static int fake_run(const uint32_t *m, uint32_t count)
+ 		if(g_fake_sub[subc] == 0) { NVLOG3("FAKE WEDGE method on unbound subchannel dword/subch/method", i, subc, mthd); return 0; }
+ 		for(k = 0; k < n; k++)
+ 		{
+-			uint32_t mm = inc ? mthd + 4 * k : mthd, v = m[i + 1 + k];
++			uint32_t mm = inc ? mthd + 4 * k : mthd, v = m[i + hw + k];
+ 			if(mm >= 0x180 && mm < 0x200 && !fake_handle_bound(v))
+-			{ NVLOG3("FAKE WEDGE DMA method unbound handle dword/method/handle", i + 1 + k, mm, v); return 0; }
++			{ NVLOG3("FAKE WEDGE DMA method unbound handle dword/method/handle", i + hw + k, mm, v); return 0; }
+ 			if(subc == 3)   /* 3D: QUERY_ADDRESS_HIGH/LOW/SEQUENCE/GET */
+ 			{
+ 				if(mm == 0x1b00) qaddr = 0;             /* high dword: the VM window is below 4 GiB */
+@@ -435,7 +466,7 @@ static int fake_run(const uint32_t *m, uint32_t count)
+ 						okq = fake_gart_ptr(qaddr) != NULL;
+ 					else
+ 						okq = !(qaddr < NVSHIM_VM_BASE + NVSHIM_HEAP_MIN || qaddr >= NVSHIM_VM_BASE + NVSHIM_HEAP_END);
+-					if(!okq) { NVLOG3("FAKE WEDGE QUERY address outside the VM window / unmapped GART dword/addr/get", i + 1 + k, qaddr, v); return 0; }
++					if(!okq) { NVLOG3("FAKE WEDGE QUERY address outside the VM window / unmapped GART dword/addr/get", i + hw + k, qaddr, v); return 0; }
+ 					if(g_fake_defer && g_fake_nq < FAKE_QMAX)
+ 					{
+ 						g_fake_q[g_fake_nq].addr = qaddr; g_fake_q[g_fake_nq].val = qseq; g_fake_q[g_fake_nq].tag = g_fake_atag;
+@@ -446,7 +477,7 @@ static int fake_run(const uint32_t *m, uint32_t count)
+ 				}
+ 			}
+ 		}
+-		i += 1 + n;
++		i += hw + n;
+ 	}
+ 	return 1;
+ }
+@@ -621,7 +652,6 @@ static BOOL shim_ioctl(DWORD op, void *in, DWORD insz, void *out, DWORD outsz, D
+ }
+ 
+ static int g_gpu_dead = 0;   /* 3087: set after a wedged/failed kick; no more submits */
+-static int g_submit_data = 0; /* 3094: the submit in flight is a pushbuf_data payload (index data), not methods */
+ /* ========================= 3122: asynchronous submits ==================
+  * nouveau's way: a kick queues the stream and returns, so the CPU builds the
+  * next batch while the GPU runs this one (3121 waited for the GPU at every kick:
+@@ -743,7 +773,7 @@ static void shim_wait_seq(uint32_t seq)
+ }
+ /* 3095: why a kick happened - 0 Mesa's own PUSH_KICK (flush/swap/fence wait),
+  * 1 pushbuf full, 2 kref list full, 3 bo_map, 4 bo_wait, 5 pushbuf_data
+- * fallback. Half-Life on 3094 made ~1,160 kicks per frame, all of them from
++ * from a BO without a CPU copy. Half-Life on 3094 made ~1,160 kicks per frame, all of them from
+  * the shim kicking on every bo_map; the stats line now says which. */
+ static int      g_kick_src = 0;
+ static uint32_t g_st_kick_src[8];
+@@ -769,7 +799,6 @@ static void nvshim_dump_kick(int idx, const uint32_t *m, uint32_t count)
+ 	{ char d[12]; int n = 0, v = idx; do { d[n++] = (char)('0' + v % 10); v /= 10; } while(v); while(n) line[p++] = d[--n]; }
+ 	{ const char *h = " cnt="; while(*h) line[p++] = *h++; }
+ 	{ char d[12]; int n = 0; uint32_t v = count; do { d[n++] = (char)('0' + v % 10); v /= 10; } while(v); while(n) line[p++] = d[--n]; }
+-	if(g_submit_data) { const char *h = " data"; while(*h) line[p++] = *h++; }   /* 3094: not methods */
+ 	line[p++] = '\n'; WriteFile(f, line, (DWORD)p, &ret, NULL);
+ 	for(i = 0; i < count; i += 8)
+ 	{
+@@ -869,10 +898,6 @@ static void shim_kick_scan(const uint32_t *m, uint32_t count, int verify);
+  * (3123) - the VxD only writes the IB entry. methods is still the CPU view of
+  * the same dwords (scan, dump, log). */
+ static int vxd_submit_ex(const uint32_t *methods, uint32_t count, int async, uint32_t ib_vm);
+-static int vxd_submit(const uint32_t *methods, uint32_t count, int async)
+-{
+-	return vxd_submit_ex(methods, count, async, 0);
+-}
+ static int vxd_submit_ex(const uint32_t *methods, uint32_t count, int async, uint32_t ib_vm)
+ {
+ 	nv_gpu_submit_t sb;
+@@ -900,7 +925,7 @@ static int vxd_submit_ex(const uint32_t *methods, uint32_t count, int async, uin
+ 	 * (verify pass of the same walk that directed the flush) */
+ 	{	/* 3123: a check (it only warns): every kick for the first 4096, then one in 64 */
+ 		static uint32_t nver = 0;
+-		if(!g_submit_data && (nver < 4096 || (nver & 63) == 0))
++		if(nver < 4096 || (nver & 63) == 0)
+ 			shim_kick_scan(methods, count, 1);
+ 		nver++;
+ 	}
+@@ -1716,6 +1741,14 @@ static void shim_kick_scan(const uint32_t *m, uint32_t count, int verify)
+ 	s->m_pitch_set = 0;
+ 	while(i < count)
+ 	{
++		const uint32_t lw = shim_long_packet(m + i, count - i);
++		if(lw)
++		{	/* indices out of a buffer object: data, never methods */
++			if((m[i] & 0xfffc) == 0x75e8 || (m[i] & 0xfffc) == 0x75f0 || (m[i] & 0xfffc) == 0x7304)
++				s->va_indexed = 1;                       /* subchannel 3, VB_ELEMENT_U32/U16/U8 */
++			i += lw;
++			continue;
++		}
+ 		uint32_t h = m[i], typ = h >> 29, subc = (h >> 13) & 7, mthd = h & 0x1ffc, n = (h >> 18) & 0x7ff, k;
+ 		if((typ != 0 && typ != 2) || i + 1 + n > count) return;   /* malformed: the puller walk reports it */
+ 		if(!verify && typ == 0 && subc == 3 && mthd == 0 && n == 1) g_3d_bound = 1;   /* 3122: SET_OBJECT 3D */
+@@ -1765,6 +1798,8 @@ static void shim_refresh_queries(const uint32_t *m, uint32_t count)
+ 	uint32_t i = 0, qaddr = 0;
+ 	while(i < count)
+ 	{
++		const uint32_t lw = shim_long_packet(m + i, count - i);
++		if(lw) { i += lw; continue; }
+ 		uint32_t h = m[i], typ = h >> 29, subc = (h >> 13) & 7, mthd = h & 0x1ffc, n = (h >> 18) & 0x7ff, k;
+ 		if(typ != 0 && typ != 2) return;
+ 		if(i + 1 + n > count) return;
+@@ -3160,47 +3195,85 @@ int nouveau_pushbuf_space(struct nouveau_pushbuf *push, uint32_t dwords, uint32_
+ 	return 0;
+ }
+ 
++/* How many words at the end of the batch are the packet header that announces
++ * `dwords` of data: 2 for a long one (BEGIN_NL50: header, count), 1 for an
++ * ordinary one, 0 when neither fits. A count below 0x40000 read as an ordinary
++ * header announces no data, so the two cannot be mistaken for each other. */
++static uint32_t push_data_header(const struct nouveau_pushbuf *push, uint32_t used, uint32_t dwords)
++{
++	int inc;
++	uint32_t n;
++	if(used >= 2 && shim_packet(push->cur - 2, 2, &inc, &n) == 2 && n == dwords) return 2;
++	if(used >= 1 && shim_packet(push->cur - 1, 1, &inc, &n) == 1 && n == dwords) return 1;
++	return 0;
++}
++
++/* The payload of the packet whose header Mesa just wrote: indices out of a
++ * buffer object (nv50_vbo.c, BEGIN_NL50) or a compute program's parameters
++ * (nv50_compute.c, BEGIN_NV04). libdrm hands the BO to the kernel as its own IB
++ * entry; 3095 COPIES the bytes inline right after the header - the puller sees
++ * the same stream - where 3083-3094 made two submits per indexed draw.
++ * Header and data must reach the GPU in one submit: a kick appends the shim's
++ * fence, and Mesa's kick_notify starts the next batch with its own, and the
++ * puller would take either for the missing count or data. */
+ void nouveau_pushbuf_data(struct nouveau_pushbuf *push, struct nouveau_bo *bo, uint64_t offset,
+                           uint64_t length)
+ {
+ 	struct shim_push *p = (struct shim_push *)push;
+ 	struct shim_bo *b = (struct shim_bo *)bo;
+-	uint32_t dwords = (uint32_t)(length / 4);
++	uint32_t dwords = (uint32_t)(length / 4), used = (uint32_t)(push->cur - p->buf), off = (uint32_t)offset;
++	uint32_t hw, hdr;
+ 	const char *src;
+ 	if(!bo || dwords == 0)
+ 		return;
+ 	src = b->gart ? (const char *)b->gart : (const char *)b->base.map;   /* 3115 */
+-	/* The payload of a VB_ELEMENT_* header Mesa just wrote (nv50_vbo.c:
+-	 * BEGIN_NL50 + nouveau_pushbuf_data = index data read from a BO). libdrm
+-	 * hands the BO to the kernel as its own IB entry; 3095 COPIES the bytes
+-	 * inline right after the header - the puller sees the same stream - where
+-	 * 3083-3094 made two submits per indexed draw (the methods so far, then the
+-	 * data), each a synchronous GPU drain. */
+-	if(src && push->cur > p->buf && dwords + 1 < p->cap)
+-	{
+-		if((uint32_t)(push->cur - p->buf) + dwords > p->cap)
+-		{
+-			/* no room: the header must stay adjacent to its data - take it off,
+-			 * submit everything before it, re-emit it in the fresh buffer */
+-			uint32_t hdr = push->cur[-1];
+-			push->cur--;
+-			g_kick_src = 1; nouveau_pushbuf_kick(push); g_kick_src = 0;
+-			push_kref_bufctx(p);
+-			*push->cur++ = hdr;
+-		}
+-		memcpy(push->cur, src + offset, (size_t)dwords * 4);
++	if(src && used <= p->cap && dwords <= p->cap - used)
++	{
++		memcpy(push->cur, src + off, (size_t)dwords * 4);
+ 		push->cur += dwords;
+ 		if(push->cur > push->end) push->end = p->buf + p->cap;   /* 3123: past an early-kick limit */
+ 		return;
+ 	}
+-	/* fallback (BO without a CPU shadow): the two-submit path */
+-	if(push->cur != p->buf) { g_kick_src = 5; nouveau_pushbuf_kick(push); g_kick_src = 0; }
+-	if(src)
++	/* No room, or no CPU copy of the BO: take the whole header off, submit what
++	 * came before it, and write the packet into the fresh batch - as several
++	 * packets when the data is larger than one batch. */
++	hw = push_data_header(push, used, dwords);
++	if(!hw)
+ 	{
+-		g_submit_data = 1;                     /* 3094: index payload, not methods (dump tag, no kick check) */
+-		(void)vxd_submit((const uint32_t*)(src + offset), dwords, 0);
+-		g_submit_data = 0;
++		static int nh = 0;
++		if(nh++ < 8) NVLOG3("WARN pushbuf_data without a matching header dwords/last two words", dwords,
++		                    used > 1 ? push->cur[-2] : 0, used ? push->cur[-1] : 0);
++		return;
++	}
++	push->cur -= hw;
++	hdr = push->cur[0];
++	if(push->cur != p->buf)
++	{
++		g_kick_src = src ? 1 : 5; nouveau_pushbuf_kick(push); g_kick_src = 0;
++		push_kref_bufctx(p);                   /* 3094: like libdrm, re-validate the bufctx after a forced flush */
+ 	}
++	if(!src)
++		shim_wait_seq(b->busy_seq);            /* queued copies into the BO have to land before the read below */
++	for(;;)
++	{
++		uint32_t n = p->cap - (uint32_t)(push->cur - p->buf) - hw;   /* a fresh batch holds one fence at most */
++		if(n > dwords) n = dwords;
++		if(hw == 2) { *push->cur++ = hdr; *push->cur++ = n; }
++		else
++		{
++			*push->cur++ = (hdr & ~(0x7ffUL << 18)) | (n << 18);
++			if(hdr >> 29 == 0) hdr += n * 4;       /* incrementing: the rest starts at a later method */
++		}
++		if(src) memcpy(push->cur, src + off, (size_t)n * 4);
++		else    vxd_vram_read(b->phys + off, push->cur, n);
++		push->cur += n;
++		off += n * 4;
++		dwords -= n;
++		if(!dwords) break;
++		g_kick_src = 1; nouveau_pushbuf_kick(push); g_kick_src = 0;
++		push_kref_bufctx(p);
++	}
++	if(push->cur > push->end) push->end = p->buf + p->cap;
+ }
+ 
+ int nouveau_pushbuf_refn(struct nouveau_pushbuf *push, struct nouveau_pushbuf_refn *refs, int nr)

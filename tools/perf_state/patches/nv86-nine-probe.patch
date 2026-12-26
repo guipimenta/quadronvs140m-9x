@@ -1,0 +1,251 @@
+--- a/win9x/nine/mesa99.c
++++ b/win9x/nine/mesa99.c
+@@ -133,6 +133,9 @@
+ 
+ BOOL LoadWinsys()
+ {
++    /* Private probe. Pin the Mesa DLL and decline all software results. */
++    return LoadWinsysDLL("mesa3d.dll", &hMesa) && hMesa;
++#if 0
+ 	char dllname[MAX_PATH];
+ 	if(GetGLICD(dllname, MAX_PATH-1))
+ 	{
+@@ -162,6 +165,7 @@
+ 	mesa99_dbg("mesa99: loader = %p", hMesa);
+ 	
+ 	return hMesa ? TRUE : FALSE;
++#endif
+ }
+ 
+ static void d3dadapter9_context_destroy(struct d3dadapter9_context *ctx)
+@@ -889,7 +893,7 @@
+ {
+ 	HRESULT hr;
+ 	HWND hDesktop = GetDesktopWindow();
+-	HDC hdc = GetDC(hDesktop);
++	HDC hdc;
+ 	struct pipe_screen *screen = NULL;
+ 	
+ 	if(!MesaScreenCreateProc)
+@@ -905,7 +909,15 @@
+ 	}
+ 	else
+ 	{
+-		if(!MesaScreenCreateProc(hdc, &screen, MESA_SCREEN_USE_TGSI))
++		hdc = GetDC(hDesktop);
++        if (!hdc) return D3DERR_INVALIDCALL;
++        BOOL ok = MesaScreenCreateProc(hdc, &screen, MESA_SCREEN_USE_TGSI);
++        ReleaseDC(hDesktop, hdc);
++        if (ok && screen && strcmp(screen->get_name(screen), "NV86")) {
++            screen->destroy(screen);
++            return D3DERR_NOTAVAILABLE;
++        }
++        if (!ok || !screen)
+ 		{
+ 			mesa99_dbg("MesaScreenCreate failed");
+ 			return D3DERR_INVALIDCALL;
+--- a/win9x/nine/nine_present.c
++++ b/win9x/nine/nine_present.c
+@@ -41,6 +41,7 @@
+ 	{
+ 		nine_unregister_present(This);
+ 		nine_restore_screen();
++        free(This->d3d);
+ 		
+ 		mesa99_dbg("free");
+ 		free(This);
+@@ -83,9 +84,15 @@
+ 		{
+ 			if(ChangeDisplaySettingsA(pMode, CDS_FULLSCREEN) == DISP_CHANGE_SUCCESSFUL)
+ 			{
+-				mesa99_dbg("success - changed");
+-				return S_OK;
+-			}
++				DEVMODEA actual = {0};
++                actual.dmSize = sizeof(actual);
++                if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &actual) &&
++                    actual.dmBitsPerPel == pMode->dmBitsPerPel &&
++                    actual.dmPelsWidth == pMode->dmPelsWidth &&
++                    actual.dmPelsHeight == pMode->dmPelsHeight)
++                    return S_OK;
++            }
++            return D3DERR_NOTAVAILABLE;
+ 		}
+ 		
+ 		mesa99_dbg("success - not changed");
+@@ -130,7 +137,8 @@
+ 	if(
+ 		(This->params.BackBufferWidth != params->BackBufferWidth) ||
+ 		(This->params.BackBufferHeight != params->BackBufferHeight) ||
+-		(This->params.Windowed != params->Windowed)
++		(This->params.BackBufferFormat != params->BackBufferFormat) ||
++        (This->params.Windowed != params->Windowed)
+ 	)
+ 	{
+ 		if(!params->Windowed)
+@@ -139,7 +147,8 @@
+ 			ZeroMemory(&new_mode, sizeof(DEVMODEA));
+ 			new_mode.dmPelsWidth = params->BackBufferWidth;
+ 			new_mode.dmPelsHeight = params->BackBufferHeight;
+-			new_mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
++			new_mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_BITSPERPEL;
++            new_mode.dmBitsPerPel = params->BackBufferFormat == D3DFMT_R5G6B5 ? 16 : 32;
+ 			/*if(params->FullScreen_RefreshRateInHz)
+ 			{
+ 				new_mode.dmFields |= DM_DISPLAYFREQUENCY;
+@@ -292,7 +301,18 @@
+ 	
+ 	int w, h, bpp, pitch;
+ 	
+-	if(MesaDimensionsProc(screen, ctx, res, &w, &h, &bpp, &pitch))
++	/* NV86 hands WGL an opaque Gallium resource. MesaDimensions only
++       handles software display targets. Never infer a linear CPU pitch. */
++    if (!screen || !ctx || !out || !res || !res->width0 || !res->height0 ||
++        strcmp(screen->get_name(screen), "NV86") ||
++        res->target != PIPE_TEXTURE_2D || res->nr_samples > 1 ||
++        (res->format != PIPE_FORMAT_B8G8R8X8_UNORM &&
++         res->format != PIPE_FORMAT_B5G6R5_UNORM))
++        return D3DERR_DRIVERINTERNALERROR;
++    w = res->width0;
++    h = res->height0;
++    bpp = res->format == PIPE_FORMAT_B5G6R5_UNORM ? 16 : 32;
++    pitch = 0; /* no CPU access to this resource through D3DWindowBuffer */
+ 	{
+ 		mesa99_dbg("Screen: %d, %d, %d, %d", w, h, bpp, pitch);
+ 		D3DWindowBuffer *wb = malloc(sizeof(D3DWindowBuffer));
+@@ -355,7 +375,7 @@
+ 	if(d3d != NULL)
+ 	{
+ 		d3d->wnd = hwnd;
+-		d3d->hdc = GetDC(hwnd);
++		/* Only acquire a DC for the duration of MesaPresent. */
+ 		GetClientRect(hwnd, &(d3d->windowRect));
+ 		d3d->width  = d3d->windowRect.right - d3d->windowRect.left;
+ 		d3d->height = d3d->windowRect.bottom - d3d->windowRect.top;
+@@ -437,10 +457,10 @@
+ 	}
+ 
+ 	HDC dc = GetDC(d3d->wnd);
+-	if(dc != NULL)
+-	{
+-		MesaPresentProc(buffer->screen, buffer->ctx, buffer->res, dc, pSourceRect, pDestRect);
+-	}
++	if (!dc) return D3DERR_DRIVERINTERNALERROR;
++    BOOL submitted = MesaPresentProc(buffer->screen, buffer->ctx, buffer->res, dc, pSourceRect, pDestRect);
++    ReleaseDC(d3d->wnd, dc);
++    if (!submitted) return D3DERR_DRIVERINTERNALERROR;
+ 	
+ 	//release_d3d_drawable(d3d);
+ 	return D3D_OK;
+@@ -695,7 +715,8 @@
+ 	res->refcount = 1;
+ 	res->nine = nine;
+ 	res->focus_wnd = hFocusWindow;
+-	EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &res->initial_mode);
++	res->initial_mode.dmSize = sizeof(res->initial_mode);
++    EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &res->initial_mode);
+ 	
+ 	res->style = GetWindowLongA(hFocusWindow, GWL_STYLE);
+ 	res->style_ex = GetWindowLongA(hFocusWindow, GWL_EXSTYLE);
+--- a/win9x/eight/d3d8to9.cpp
++++ b/win9x/eight/d3d8to9.cpp
+@@ -48,7 +48,7 @@
+ 
+ #ifdef WIN9X
+ 	IDirect3D9 *d3d = nullptr;
+-	char *use_msdx_str = getenv("D8TOD9_MSDX");
++	char *use_msdx_str = nullptr; // Probe must run built-in Nine.
+ 	if(use_msdx_str != NULL)
+ 	{
+ 		int use_msdx = atoi(use_msdx_str);
+--- a/win9x/eight/d3d8to9_device.cpp
++++ b/win9x/eight/d3d8to9_device.cpp
+@@ -452,6 +452,17 @@
+ 
+ 	if (SourceDesc.Format != DestinationDesc.Format)
+ 		return D3DERR_INVALIDCALL;
++
++    // The grid compares the whole RGB565 back buffer with a system copy.
++    // Use Nine's readback without requiring an external D3DX helper.
++    if (!cRects && !pSourceRectsArray && !pDestPointsArray &&
++        SourceDesc.Pool == D3DPOOL_DEFAULT && (SourceDesc.Usage & D3DUSAGE_RENDERTARGET) &&
++        DestinationDesc.Pool == D3DPOOL_SYSTEMMEM &&
++        SourceDesc.MultiSampleType == D3DMULTISAMPLE_NONE &&
++        DestinationDesc.MultiSampleType == D3DMULTISAMPLE_NONE &&
++        SourceDesc.Width == DestinationDesc.Width && SourceDesc.Height == DestinationDesc.Height)
++        return ProxyInterface->GetRenderTargetData(pSourceSurfaceImpl->GetProxyInterface(),
++                                                   pDestinationSurfaceImpl->GetProxyInterface());
+ 
+ 	HRESULT hr = D3DERR_INVALIDCALL;
+ 
+--- a/mesa-25.1.x/src/gallium/frontends/nine/swapchain9.c
++++ b/mesa-25.1.x/src/gallium/frontends/nine/swapchain9.c
+@@ -284,6 +284,19 @@
+         (This->actx->ref && This->actx->ref == This->screen))
+         has_present_buffers = true;
+ 
++    /* In the direct experiment WGL can blit the actual tiled color
++     * resource. No scanout/export bindings are needed on this source. */
++    BOOL nv86_direct = false;
++#ifdef NV86_PROBE_DIRECT
++    nv86_direct = !strcmp(This->screen->get_name(This->screen), "NV86") &&
++                  !pParams->Windowed && pParams->BackBufferCount == 1 &&
++                  pParams->SwapEffect == D3DSWAPEFFECT_DISCARD &&
++                  multisample_type == D3DMULTISAMPLE_NONE &&
++                  pf == PIPE_FORMAT_B5G6R5_UNORM;
++    if (nv86_direct)
++        has_present_buffers = false;
++#endif
++
+     /* Note: the buffer depth has to match the window depth.
+      * In practice, ARGB buffers can be used with windows
+      * of depth 24. Windows of depth 32 are extremely rare.
+@@ -350,7 +363,7 @@
+         tmplt.bind = PIPE_BIND_SAMPLER_VIEW | PIPE_BIND_RENDER_TARGET;
+         tmplt.nr_samples = multisample_type;
+         tmplt.nr_storage_samples = multisample_type;
+-        if (!has_present_buffers)
++        if (!has_present_buffers && !nv86_direct)
+             tmplt.bind |= NINE_BIND_PRESENTBUFFER_FLAGS;
+         tmplt.format = d3d9_to_pipe_format_checked(This->screen,
+                                                    pParams->BackBufferFormat,
+@@ -394,6 +407,8 @@
+             if (pParams->SwapEffect != D3DSWAPEFFECT_DISCARD)
+                 tmplt.bind |= PIPE_BIND_RENDER_TARGET;
+             resource = nine_resource_create_with_retry(pDevice, This->screen, &tmplt);
++            if (!resource)
++                return D3DERR_OUTOFVIDEOMEMORY;
+             pipe_resource_reference(&(This->present_buffers[i]), resource);
+         }
+         This->present_handles[i] = D3DWindowBuffer_create(This, resource, depth, false);
+--- a/mesa-25.1.x/src/gallium/targets/wgl/wgl.c
++++ b/mesa-25.1.x/src/gallium/targets/wgl/wgl.c
+@@ -322,6 +322,8 @@
+       {
+          static struct pipe_resource *front = NULL;
+          static int front_tried = 0;
++         static uint32_t attempts, source16, source32, dst16;
++         ++attempts;
+          static uint32_t nframes = 0, t_last = 0, t_frame = 0, frame_max = 0;
+          static int cpu_present = -1;
+          FBHDA_t *hda;
+@@ -443,6 +445,9 @@
+                      ctx->flush(ctx, NULL, 0);
+                      nvshim_vsync_wait(hda->height);
+                      ctx->blit(ctx, &blit);
++                     source16 += res->format == PIPE_FORMAT_B5G6R5_UNORM;
++                     source32 += res->format == PIPE_FORMAT_B8G8R8X8_UNORM;
++                     dst16 += hda->bpp == 16;
+                      ctx->flush(ctx, NULL, 0);
+                      nvshim_frame_end();
+                   }
+@@ -459,6 +464,9 @@
+                      uint32_t st[24];
+                      nvshim_stats(st);
+                      nvt("wgl: present frames/ms", NULL, 2, nframes, now - t_last);
++                     nvt("nine: attempts/16bpp dst blits", NULL, 2, attempts, dst16);
++                     nvt("nine: RGB565/XRGB blit calls", NULL, 2, source16, source32);
++                     attempts = source16 = source32 = dst16 = 0;
+                      nvt("wgl: stats kicks/kickdw", NULL, 2, st[0], st[4]);
+                      nvt("wgl: stats flushdw/readdw", NULL, 2, st[1], st[2]);
+                      nvt("wgl: stats traps/warns", NULL, 2, st[3], st[5]);   /* 3094: KICK WARN count */

@@ -103,6 +103,19 @@ def parse_kicks(path):
                 cur["dw"].append(int(tok, 16))
     return kicks
 
+def packet(dw, i):
+    """Header at dw[i]: (header words, incrementing, data count), or None if it is not one.
+    The long form (nv50_winsys.h BEGIN_NL50, index data out of a buffer object) has 0x0003
+    in its high half and never increments; its count is the next word."""
+    h = dw[i]
+    if h & 3 or h >> 29 not in (0, 2):
+        return None
+    if h >> 16 == 3:
+        return 2, False, dw[i + 1] if i + 1 < len(dw) else 0
+    if h & 0x30000:
+        return None
+    return 1, h >> 29 == 0, (h >> 18) & 0x7ff
+
 def decode(kick, lookups, out):
     dw = kick["dw"]
     i = 0
@@ -112,39 +125,37 @@ def decode(kick, lookups, out):
         return
     while i < n:
         h = dw[i]
-        typ = h >> 29
         subc = (h >> 13) & 7
         mthd = h & 0x1ffc
-        count = (h >> 18) & 0x7ff
         cls = CLASS_NAMES.get(subc, f"sub{subc}")
         look = lookups.get(cls)
-        if typ == 0:   # incrementing
-            mode = "inc"
-        elif typ == 2:  # non-incrementing (0x40000000)
-            mode = "ni "
-        elif h == 0x00000000 and count == 0:
-            out(f"  [{i:4d}] {h:08x}  NOP"); i += 1; continue
-        else:
-            out(f"  [{i:4d}] {h:08x}  ?? unknown header type {typ} - aborting kick decode"); return
+        pk = packet(dw, i)
+        if pk is None:
+            out(f"  [{i:4d}] {h:08x}  ?? not a packet header (type {h >> 29}) - aborting kick decode"); return
+        hw, inc, count = pk
+        if hw == 2:
+            out(f"  [{i:4d}] {h:08x}  {cls}: long header, " + (f"{count} dwords" if i + 1 < n else "count word missing"))
+        at = i
+        i += hw - 1   # the data follows the last header word
         data = dw[i + 1:i + 1 + count]
-        if mthd == 0 and count == 1:
+        if hw == 1 and mthd == 0 and count == 1:
             out(f"  [{i:4d}] {h:08x}  {cls}:SET_OBJECT handle={data[0]:08x}")
         else:
             for k, v in enumerate(data):
-                m = mthd + (0 if mode == "ni " else 4 * k)
+                m = mthd + (4 * k if inc else 0)
                 name = look(m) if look else f"0x{m:04x}"
                 extra = ""
                 vn = VAL_NAMES.get((cls, m))
                 if vn and v in vn:
                     extra = f"  ({vn[v]})"
-                if k == 0:
+                if k == 0 and hw == 1:
                     out(f"  [{i:4d}] {h:08x}  {cls}:{name} = {v:08x}{extra}")
-                elif mode == "inc":
+                elif inc:
                     out(f"  [{i + 1 + k:4d}]           {cls}:{name} = {v:08x}{extra}")
                 else:
                     out(f"  [{i + 1 + k:4d}]           {cls}:{name}[{k}] = {v:08x}")
             if count == 0:
-                out(f"  [{i:4d}] {h:08x}  {cls}: zero-count header")
+                out(f"  [{at:4d}] {h:08x}  {cls}: zero-count header")
         if len(data) < count:
             out(f"  ... stream truncated (header wants {count}, {len(data)} left)")
         i += 1 + count
@@ -175,12 +186,15 @@ def check(kicks, handles, out):
             continue                       # index payload: nothing to walk
         dw = kick["dw"]; n = len(dw); i = 0
         while i < n:
-            h = dw[i]; typ = h >> 29; subc = (h >> 13) & 7; mthd = h & 0x1ffc; cnt = (h >> 18) & 0x7ff
-            if typ not in (0, 2):
-                out(f"CHECK: kick {kick['idx']} dword {i}: bad header {h:08x} (type {typ}) - puller would stop"); faults += 1; break
-            if i + 1 + cnt > n:
-                out(f"CHECK: kick {kick['idx']} dword {i}: header {h:08x} wants {cnt} dwords, {n - i - 1} left"); faults += 1; break
-            if mthd == 0 and cnt == 1:
+            h = dw[i]; subc = (h >> 13) & 7; mthd = h & 0x1ffc
+            pk = packet(dw, i)
+            if pk is None:
+                out(f"CHECK: kick {kick['idx']} dword {i}: bad header {h:08x} (type {h >> 29}) - puller would stop"); faults += 1; break
+            hw, inc, cnt = pk
+            if i + hw + cnt > n:
+                out(f"CHECK: kick {kick['idx']} dword {i}: header {h:08x} wants {cnt} dwords, {max(0, n - i - hw)} left"
+                    + (" (long header without its count word)" if i + hw > n else "")); faults += 1; break
+            if hw == 1 and mthd == 0 and cnt == 1:
                 hd = dw[i + 1]
                 if hd not in handles:
                     out(f"CHECK: kick {kick['idx']} dword {i}: SET_OBJECT subch {subc} handle {hd:08x} is NOT bound - puller would stall here"); faults += 1
@@ -190,16 +204,16 @@ def check(kicks, handles, out):
                 out(f"CHECK: kick {kick['idx']} dword {i}: method {mthd:04x} on subch {subc} which has no object"); faults += 1
             qaddr = None
             for k in range(cnt):
-                mm = mthd + 4 * k if typ == 0 else mthd
-                v = dw[i + 1 + k]
+                mm = mthd + 4 * k if inc else mthd
+                v = dw[i + hw + k]
                 if 0x180 <= mm < 0x200 and v not in handles:
-                    out(f"CHECK: kick {kick['idx']} dword {i + 1 + k}: DMA method {mm:04x} on subch {subc} names unbound handle {v:08x}"); faults += 1
+                    out(f"CHECK: kick {kick['idx']} dword {i + hw + k}: DMA method {mm:04x} on subch {subc} names unbound handle {v:08x}"); faults += 1
                 if subc == 3:
                     if mm == 0x1b04: qaddr = v
                     elif mm == 0x1b0c and qaddr is not None:
                         if not (VM_BASE + HEAP_BASE <= qaddr < VM_BASE + HEAP_END) and not (GART_BASE <= qaddr < GART_END):
-                            out(f"CHECK: kick {kick['idx']} dword {i + 1 + k}: QUERY address {qaddr:08x} outside the VM window (VRAM heap or GART)"); faults += 1
-            i += 1 + cnt
+                            out(f"CHECK: kick {kick['idx']} dword {i + hw + k}: QUERY address {qaddr:08x} outside the VM window (VRAM heap or GART)"); faults += 1
+            i += hw + cnt
     return faults
 
 LOG_BAD = re.compile(r"KICK WARN|FAKE WEDGE|kick FAIL|GPU DEAD|bo_new FAIL|kick TRAP")

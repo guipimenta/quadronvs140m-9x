@@ -1,0 +1,39 @@
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_state.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_state.c
+@@ -801,11 +801,27 @@
+    return nv50_sp_state_create(pipe, cso, PIPE_SHADER_VERTEX);
+ }
+ 
++/* Nine binds the shaders again for every draw that changes a matrix. The same
++ * program needs no new state as long as its code is still uploaded: an evicted
++ * or new one has no mem. */
++static bool
++nv50_same_program(const struct nv50_program *bound, const void *hwcso)
++{
++   static int always = -1; /* NV50_BIND_ALWAYS=1: as before, for comparisons */
++
++   if (always < 0)
++      always = getenv("NV50_BIND_ALWAYS") != NULL;
++   return !always && hwcso && bound == hwcso &&
++          bound->translated && bound->mem;
++}
++
+ static void
+ nv50_vp_state_bind(struct pipe_context *pipe, void *hwcso)
+ {
+     struct nv50_context *nv50 = nv50_context(pipe);
+ 
++    if (nv50_same_program(nv50->vertprog, hwcso))
++       return;
+     nv50->vertprog = hwcso;
+     nv50->dirty_3d |= NV50_NEW_3D_VERTPROG;
+ }
+@@ -822,6 +838,8 @@
+ {
+     struct nv50_context *nv50 = nv50_context(pipe);
+ 
++    if (nv50_same_program(nv50->fragprog, hwcso))
++       return;
+     nv50->fragprog = hwcso;
+     nv50->dirty_3d |= NV50_NEW_3D_FRAGPROG;
+ }

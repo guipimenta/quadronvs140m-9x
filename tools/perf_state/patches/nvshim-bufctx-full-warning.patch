@@ -1,0 +1,15 @@
+--- a/drv/nvshim.c
++++ b/drv/nvshim.c
+@@ -2765,7 +2765,12 @@
+ 	struct nouveau_bufref *r;
+ 	uint64_t t = shim_tsc();
+ 	if(bc->nref >= SHIM_MAXREF)
++	{
++		/* The callers do not check: say why before the fault. */
++		static int nfull = 0;
++		if(nfull++ < 8) NVLOG2("WARN bufctx list full, bin/entries", bin, bc->nref);
+ 		return NULL;
++	}
+ 	r = &bc->refs[bc->nref];
+ 	memset(r, 0, sizeof(*r));
+ 	r->bo    = bo;

@@ -1,0 +1,7 @@
+LIBRARY nvd3d8.dll
+EXPORTS
+  ValidatePixelShader = ValidatePixelShader@16 @1
+  ValidateVertexShader = ValidateVertexShader@20 @2
+  D3D8GetSWInfo = D3D8GetSWInfo@16 @3
+  DebugSetMute = DebugSetMute@0 @4
+  Direct3DCreate8 = Direct3DCreate8@4 @5

@@ -1,0 +1,146 @@
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_shader_state.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_shader_state.c
+@@ -31,6 +31,76 @@
+ 
+ #include "nv50/nv50_compute.xml.h"
+ 
++static inline uint32_t
++nv50_vec4_diff(const uint32_t *a, const uint32_t *b)
++{
++   return (a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) | (a[3] ^ b[3]);
++}
++
++/* CB_DATA writes stay in the uniforms bo, so a vec4 that has not changed since
++ * the last write need not be sent again. Direct3D's fixed function table is
++ * 204 + 24 vec4s, and a new world matrix per draw changes only a few. */
++static void
++nv50_push_user_constbuf(struct nv50_context *nv50, unsigned s, unsigned b,
++                        unsigned words)
++{
++   struct nouveau_pushbuf *push = nv50->base.pushbuf;
++   const uint32_t *src = (const uint32_t *)nv50->constbuf[s][0].u.data;
++   uint32_t *held = nv50->screen->user_cb[s].data;
++   static int full = -1; /* NV50_CB_FULL=1: send everything, for comparisons */
++   unsigned known = nv50->screen->user_cb[s].words;
++   unsigned pos = 0;
++
++   if (full < 0)
++      full = getenv("NV50_CB_FULL") != NULL;
++   if (full)
++      known = 0;
++   const unsigned fast = MIN2(known, words);
++
++   while (pos < words) {
++      /* Most of the table is unchanged. No memcmp here: msvcrt's costs more
++       * than sending the vec4. */
++      while (pos + 16 <= fast &&
++             !(nv50_vec4_diff(&src[pos], &held[pos]) |
++               nv50_vec4_diff(&src[pos + 4], &held[pos + 4]) |
++               nv50_vec4_diff(&src[pos + 8], &held[pos + 8]) |
++               nv50_vec4_diff(&src[pos + 12], &held[pos + 12])))
++         pos += 16;
++
++      unsigned start = pos, end = pos;
++
++      /* From the first changed vec4 to the last one, one equal vec4 in
++       * between costs no more than a new packet. */
++      while (pos < words && pos - end <= 4) {
++         const unsigned n = MIN2(words - pos, 4);
++         bool same = pos + n <= known;
++         if (same && n == 4)
++            same = !nv50_vec4_diff(&src[pos], &held[pos]);
++         else
++         if (same)
++            same = !memcmp(&src[pos], &held[pos], n * 4);
++         pos += n;
++         if (!same)
++            end = pos;
++         else if (end == start)
++            start = end = pos;
++      }
++
++      while (start < end) {
++         const unsigned nr = MIN2(end - start, NV04_PFIFO_MAX_PACKET_LEN);
++
++         PUSH_SPACE(push, nr + 3);
++         BEGIN_NV04(push, NV50_3D(CB_ADDR), 1);
++         PUSH_DATA (push, (start << 8) | b);
++         BEGIN_NI04(push, NV50_3D(CB_DATA(0)), nr);
++         PUSH_DATAp(push, &src[start], nr);
++         memcpy(&held[start], &src[start], nr * 4);
++         start += nr;
++      }
++   }
++   nv50->screen->user_cb[s].words = MAX2(known, words);
++}
++
+ void
+ nv50_constbufs_validate(struct nv50_context *nv50)
+ {
+@@ -56,7 +126,6 @@
+ 
+          if (nv50->constbuf[s][i].user) {
+             const unsigned b = NV50_CB_PVP + s;
+-            unsigned start = 0;
+             unsigned words = nv50->constbuf[s][0].size / 4;
+             if (i) {
+                NOUVEAU_ERR("user constbufs only supported in slot 0\n");
+@@ -67,18 +136,7 @@
+                BEGIN_NV04(push, NV50_3D(SET_PROGRAM_CB), 1);
+                PUSH_DATA (push, (b << 12) | (i << 8) | p | 1);
+             }
+-            while (words) {
+-               unsigned nr = MIN2(words, NV04_PFIFO_MAX_PACKET_LEN);
+-
+-               PUSH_SPACE(push, nr + 3);
+-               BEGIN_NV04(push, NV50_3D(CB_ADDR), 1);
+-               PUSH_DATA (push, (start << 8) | b);
+-               BEGIN_NI04(push, NV50_3D(CB_DATA(0)), nr);
+-               PUSH_DATAp(push, &nv50->constbuf[s][0].u.data[start * 4], nr);
+-
+-               start += nr;
+-               words -= nr;
+-            }
++            nv50_push_user_constbuf(nv50, s, b, words);
+          } else {
+             struct nv04_resource *res =
+                nv04_resource(nv50->constbuf[s][i].u.buf);
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_screen.h
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_screen.h
+@@ -68,6 +68,12 @@
+ 
+    struct nouveau_bo *code;
+    struct nouveau_bo *uniforms;
++   /* What the CB_DATA writes have left in the PVP/PGP/PFP user constant
++    * buffers, so that only changed vec4s need to be written again. */
++   struct {
++      unsigned words; /* leading words known, 0 after a context switch */
++      uint32_t data[0x10000 / 4];
++   } user_cb[3];
+    struct nouveau_bo *txc; /* TIC (offset 0) and TSC (65536) */
+    struct nouveau_bo *stack_bo;
+    struct nouveau_bo *tls_bo;
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_state_validate.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_state_validate.c
+@@ -484,6 +484,10 @@
+    if (!ctx_to->zsa)
+       ctx_to->dirty_3d &= ~NV50_NEW_3D_ZSA;
+ 
++   /* The other context has its own command buffer: send user constants again. */
++   for (unsigned s = 0; s < ARRAY_SIZE(ctx_to->screen->user_cb); ++s)
++      ctx_to->screen->user_cb[s].words = 0;
++
+    ctx_to->screen->cur_ctx = ctx_to;
+ }
+ 
+--- a/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_context.c
++++ b/mesa-25.1.x/src/gallium/drivers/nouveau/nv50/nv50_context.c
+@@ -191,6 +191,8 @@
+    simple_mtx_lock(&nv50->screen->state_lock);
+    if (nv50->screen->cur_ctx == nv50) {
+       nv50->screen->cur_ctx = NULL;
++      for (unsigned s = 0; s < ARRAY_SIZE(nv50->screen->user_cb); ++s)
++         nv50->screen->user_cb[s].words = 0;
+       /* Save off the state in case another context gets created */
+       nv50->screen->save_state = nv50->state;
+    }

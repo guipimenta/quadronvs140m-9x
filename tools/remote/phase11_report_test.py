@@ -22,12 +22,27 @@ class TransferTest(unittest.TestCase):
         with (src/'blits.csv').open() as f:
             self.rows = list(csv.DictReader(f))
 
-    def run_report(self):
+    def run_report(self, **kwargs):
         with self.data.open('w', newline='') as f:
             w = csv.DictWriter(f, list(self.rows[0]))
             w.writeheader()
             w.writerows(self.rows)
-        return report(self.folder)
+        return report(self.folder, **kwargs)
+
+    def test_800x600_requires_exact_transfers(self):
+        with self.assertRaisesRegex(ValueError, 'non-frame'):
+            self.run_report(resolution='800x600')
+        origin = int(self.rows[0]['count'])
+        for row in self.rows:
+            count = int(row['count']) - origin
+            row['pixels'] = (0xfffffff0 + 480000 * count) & 0xffffffff
+            row['last'] = 480000
+        self.assertEqual(self.run_report(resolution='800x600')['frames'], 562)
+        with self.assertRaisesRegex(ValueError, 'non-frame'):
+            self.run_report()
+        self.rows[2]['pixels'] -= 1
+        with self.assertRaisesRegex(ValueError, 'non-frame'):
+            self.run_report(resolution='800x600')
 
     def test_timed_windows(self):
         self.assertEqual(report(CONTROL/'bridge_active')['frames'], 721)
