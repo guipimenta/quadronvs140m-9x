@@ -131,6 +131,30 @@ GoldSrc-shaped frame (600 glBegin/glEnd quads over 72 textures, 32 lightmap patc
 The autoexec.cfg in the half-life folder is the SOFTWARE-renderer speed config; on
 the GPU path it is optional (r_dynamic 0 and gl_picmip 1 still cut texture updates
 and texture memory).
+Build 3137 - DIRECT3D 8 GAMES DRAW STRAIGHT ON THE GPU
+This is a full package. Close all games and back up every file you replace first.
+- From 3136: copy mesa3d.dll, nvd3d8.dll and nvnine8.dll to C:\WINDOWS\SYSTEM, import
+  d3d8-on.reg (double-click) and restart Windows.
+- From 3134 or 3135: the same, and copy nvmini.vxd as well before you restart.
+- Earlier builds or a new setup: follow the steps at the top of this file with this
+  package; the installer sets everything up.
+Nothing goes into the game folders. Do not rename or delete Microsoft's d3d8.dll.
+- Measured on the T61: GTA 3 at 800x600 runs at about 61 fps instead of 43 (test route).
+- Direct3D 8 programs also get vertex and pixel shaders, bump mapping, cube and volume
+  textures and 2x/4x multisampling. Shaders need d3dx9_31.dll from DirectX 9.0c.
+- If the direct path cannot use the GPU, for example because another 3D program is
+  running, the program gets Microsoft's d3d8.dll as before. C:\nvd3d8.log lists which
+  way each program got.
+- Direct3D 7 and older and OpenGL games do not use the direct path. They only get the
+  new mesa3d.dll.
+- Not tested with this build: a new setup through the Windows installer, Half-Life, Soldier
+  of Fortune. Both games ran with the test version before it. Other Direct3D 8 games than
+  GTA 3 were not tried.
+- To switch it off: import d3d8-off.reg. For one program only, in the registry:
+  HKEY_LOCAL_MACHINE\Software\vmdisp9x\apps\GAME.EXE\d3d8, string "path" = "system".
+- To go back to 3136: import d3d8-off.reg, copy your backup of mesa3d.dll back, delete
+  nvd3d8.dll and nvnine8.dll.
+
 Build 3136 - GAMES AND MODE CHANGES WORK AFTER THE PANEL WAS SWITCHED OFF
 This is a full package. Only nvmini.vxd (and the test tool nvprobe.exe) changed since 3135.
 Back up every file you replace in C:\WINDOWS\SYSTEM first.

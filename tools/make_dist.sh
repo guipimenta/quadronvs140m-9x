@@ -16,6 +16,8 @@ mkdir -p "$D"
 cp "$S/nvmini.vxd" "$S/nvmini.drv" "$S/tools/nvprobe.exe" "$S/tools/pftest.exe" "$S/tools/icdload.exe" "$S/tools/vmmap.exe" "$S/tools/pfprobe.exe" "$S/tools/ostest.exe" "$S/vmdisp9x.inf" "$S/VERSION.txt" "$S/nvsetup.reg" "$S/d3dsetup.reg" "$S/nouveau.reg" "$D/"
 cp "$R/driver/vmhal9x-bin/vmhal9x.dll" "$R/driver/vmhal9x-bin/vmdisp9x.dll" "$R/driver/vmhal9x-bin/vmhal3d.dll" "$D/"
 [ -f "$R/driver/mesa9x-bin/mesa3d.dll" ] && cp "$R/driver/mesa9x-bin/mesa3d.dll" "$D/" || echo "WARNING: driver/mesa9x-bin/mesa3d.dll missing (Direct3D will not work)"
+cp "$R/driver/mesa9x-bin/nvd3d8.dll" "$R/driver/mesa9x-bin/LICENSE_mesa.txt" "$R/driver/mesa9x-bin/LICENSE_d3d8to9.txt" "$R/tools/perf_state/nine/package/d3d8-on.reg" "$R/tools/perf_state/nine/package/d3d8-off.reg" "$D/"
+[ -f "$R/driver/mesa9x-bin/nvnine8.dll" ] && cp "$R/driver/mesa9x-bin/nvnine8.dll" "$D/" || echo "WARNING: driver/mesa9x-bin/nvnine8.dll missing (Direct3D 8 falls back to the older way)"
 cp "$R/driver/mesa9x-bin/wgltest.exe" "$R/driver/mesa9x-bin/icdtest.exe" "$D/"
 for f in INSTALL.txt nvdump.bat nvdump2.bat nvdump3.bat nvgl.bat nvhl.bat; do
   [ -f "$D/$f" ] || git -C "$R" checkout -- "dist/driver/$f" 2>/dev/null || true

@@ -1582,8 +1582,8 @@ C:\nvkick.txt, C:\nvclk.txt.
     page ownership before bypassing any DirectDraw shadow transfers.
   - Build 3135, [automatic GPU clocks](CLOCKS.md): core 400 and memory 600 MHz
     while a process owns the GPU channel, the BIOS clocks otherwise.
-  - In test, not in a release: [Direct3D 8 through Gallium Nine](../tools/perf_state/nine/README.md),
-    without OpenGL in between. GTA III 61.6 instead of 42.8 FPS at 800x600x16.
+  - 3137: [Direct3D 8 through Gallium Nine](../tools/perf_state/nine/README.md),
+    without OpenGL in between. GTA III about 61 instead of 43 FPS at 800x600x16.
 
 ### NEXT: (a) real present for the nouveau screen (wgl_present is a stub guard, so a
 drawn frame never reaches the display) - read the GPU color buffer back via the shim

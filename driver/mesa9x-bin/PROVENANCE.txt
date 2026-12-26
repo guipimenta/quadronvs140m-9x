@@ -84,3 +84,12 @@ SHA-256 a884323cb4c82a0e3be9e854a3926acb5226cebf8f7f07496907528bb8db1656
 Builds 3135 and 3136 ship the mesa3d.dll of release 3134 unchanged. Its shim reports
 3134. Build it with tools/remote/build_phase15.sh NEW_DIRECTORY WIN98_EXPORTS.
 SHA-256 abe9f5eb1edd41d5f2626d2af8fc17b644c564a9747456295169fb9b1e033fa3
+
+Build 3137 ships a new mesa3d.dll (its shim reports 3137) and two more DLLs for
+Direct3D 8: nvd3d8.dll (our own code) and nvnine8.dll (d3d8to9 and Gallium Nine,
+Mesa9x's mesa89.dll). Patches, order and build commands:
+tools/perf_state/nine/README.md. Package: tools/perf_state/nine/package/rel.py.
+mesa3d.dll and nvnine8.dll are only in the release ZIP.
+SHA-256 mesa3d.dll  41a8a9390ca010ddebc7e94e552fcb6a82e3515b3d66ae66f33fdf42609c7a65
+SHA-256 nvd3d8.dll  d434fa12d2cf35259c4b86aacbce86f28f5e66936370cc7df444eedaff57233b
+SHA-256 nvnine8.dll 2adee32a934ee0174d4684d47d7a367000376c06be9aa765fa992295f9cfa373

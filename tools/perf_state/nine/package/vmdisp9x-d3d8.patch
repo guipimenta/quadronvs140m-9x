@@ -13,7 +13,7 @@
  vmhal3d.dll,,,0x00000004
  ; Mesa9x software OpenGL (llvmpipe), used by vmhal3d.dll for Direct3D (3045)
  mesa3d.dll,,,0x00000004
-+; Direct3D 8 straight to the GPU (test build 3136): nvd3d8.dll = the switch every
++; Direct3D 8 straight to the GPU (3137): nvd3d8.dll = the switch every
 +; Direct3D 8 program gets, nvnine8.dll = Mesa Nine behind it (needs mesa3d.dll above)
 +nvd3d8.dll,,,0x00000004
 +nvnine8.dll,,,0x00000004
@@ -24,7 +24,7 @@
  ; FBHDA API (20260213) - see driver/mesa9x-bin/PROVENANCE.txt.
  HKLM,Software\Microsoft\Windows\CurrentVersion\OpenGLdrivers,SOFTWARE,2,"mesa3d.dll"
  
-+; Direct3D 8 (test build 3136): programs that ask for D3D8.DLL get nvd3d8.dll. It uses
++; Direct3D 8 (3137): programs that ask for D3D8.DLL get nvd3d8.dll. It uses
 +; the direct path and falls back to Microsoft's untouched d3d8.dll; d3d8-off.reg removes this.
 +HKLM,System\CurrentControlSet\Control\SessionManager\KnownDLLs,D3D8,,"NVD3D8.DLL"
 +

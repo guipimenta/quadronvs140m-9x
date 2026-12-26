@@ -1,0 +1,7 @@
+REGEDIT4
+
+; d3d8-off.reg - build 3137: Direct3D 8 programs use Microsoft's d3d8.dll again
+; (the way of release 3136). Programs started after importing it use the new setting.
+
+[HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\SessionManager\KnownDLLs]
+"D3D8"=-

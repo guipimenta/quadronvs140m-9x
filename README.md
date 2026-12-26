@@ -48,7 +48,11 @@ documentation as hardware references.
     submits with fences, a GART command ring, faster locks in Mesa.
   - 3124: Soldier of Fortune's opening cutscene no longer freezes Windows (the GPU
     TLB flush done nouveau's G84 way).
-- **Full driver, newest** · [v3136](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3136)
+- **Full driver, newest** · [v3137](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3137)
+  draws Direct3D 8 games straight on the GPU, without OpenGL in between. GTA III runs at about 61
+  instead of 43 FPS at 800×600×16 ([how it works, build and tests](tools/perf_state/nine/README.md)).
+  It includes everything from v3136.
+- **Earlier full driver** · [v3136](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3136)
   fixes games and mode changes after the panel was switched off to save power
   ([cause and tests](docs/EVO_POWER.md)). It includes everything from v3135.
 - **Earlier full driver** · [v3135](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3135)
@@ -67,8 +71,6 @@ documentation as hardware references.
   bridge and 43.28 FPS on the street at 640×480×16 in two active runs.
   See [installation and rollback](dist/gta3/INSTALL.txt) and
   [test results and limitations](analysis/t61-remote/gta3/phase14/README.md).
-- **In test, not in a release:** Direct3D 8 straight on the GPU, without OpenGL in between.
-  GTA III runs at 61.6 instead of 42.8 FPS at 800×600×16 ([state, build and tests](tools/perf_state/nine/README.md)).
 - **Next:** OpenGL is now CPU-bound (Mesa's immediate-mode path plus the game,
   about 16 ms a frame in Soldier of Fortune's fight); Half-Life's OpenGL renderer
   is due a recheck on the latest builds.

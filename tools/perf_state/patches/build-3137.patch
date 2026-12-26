@@ -1,0 +1,100 @@
+--- a/drv/mesa-compat/nvshim_ioctl.h
++++ b/drv/mesa-compat/nvshim_ioctl.h
+@@ -14,7 +14,7 @@
+ /* VxD DeviceIoControl opcodes (vxd_nv.h). */
+ #define OP_NV_PROBE         0x5000  /* 3099: nv_hwinfo_t (29 dwords, vxd_nv.h); [22] = the VxD's NV_BUILD */
+ #define NVSHIM_HWINFO_BUILD 22      /* dword index of nv_hwinfo_t.build                                   */
+-#define NVSHIM_BUILD        3134UL  /* this shim's own build (bump with every nvshim.c change; the        */
++#define NVSHIM_BUILD        3137UL  /* this shim's own build (bump with every nvshim.c change; the        */
+                                     /* standalone nvprobe build uses NV_BUILD from vxd_nv.h instead)      */
+ #define OP_NV_RD32          0x5001  /* 3094: read BAR0 MMIO dwords: in[0]=byte offset, in[1]=count -> out dwords (GRAPH_UNITS 0x1540) */
+ #define OP_NV_SUBMIT      0x5013  /* submit a ring-3 method stream to the channel */
+--- a/mesa/mesa-25.1.x/src/gallium/targets/wgl/wgl.c
++++ b/mesa/mesa-25.1.x/src/gallium/targets/wgl/wgl.c
+@@ -113,57 +113,6 @@
+ extern void nvshim_stats(uint32_t *v);
+ extern void nvshim_vsync_wait(uint32_t active_lines);   /* 3096: NVSHIM_VSYNC=1 */
+ extern void nvshim_frame_end(void);
+-/* Private T61 probe. Only count blit calls that made it past clipping and
+- * the top-window test. Stamp after the existing previous-frame throttle.
+- * No disk I/O until detach. All size fields refer to the rectangle blitted. */
+-#define N9_SLOTS 65536u
+-struct n9_entry {
+-   DWORD lo, hi, attempt, rect;
+-};
+-static struct n9_entry *n9_data;
+-static DWORD n9_attempts, n9_count;
+-
+-static void n9_frame(unsigned width, unsigned height, unsigned src, unsigned dst,
+-                     int full)
+-{
+-   LARGE_INTEGER now;
+-   static int on = -1;
+-   if (on < 0)
+-      on = GetFileAttributesA("C:\\REMOTE\\N9TIME.ON") != 0xffffffff;
+-   if (!on)
+-      return;
+-   if (!n9_data)
+-      n9_data = VirtualAlloc(NULL, N9_SLOTS * sizeof(*n9_data),
+-                             MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+-   if (!n9_data || !QueryPerformanceCounter(&now))
+-      return;
+-   struct n9_entry *r = &n9_data[n9_count++ % N9_SLOTS];
+-   r->lo = now.LowPart;
+-   r->hi = now.HighPart;
+-   r->attempt = n9_attempts;
+-   r->rect = width | (height << 12) | ((src / 16) << 24) |
+-             ((dst / 16) << 26) | (full ? 1u << 28 : 0);
+-}
+-static void n9_save(void)
+-{
+-   if (!n9_data || !n9_count)
+-      return;
+-   LARGE_INTEGER f;
+-   if (!QueryPerformanceFrequency(&f))
+-      return;
+-   DWORD n = n9_count > N9_SLOTS ? N9_SLOTS : n9_count;
+-   DWORD header[8] = {0x394d4954u, 1, f.LowPart, f.HighPart,
+-                      n9_attempts, n9_count, n, sizeof(*n9_data)};
+-   HANDLE file = CreateFileA("C:\\REMOTE\\N9TIME.BIN", GENERIC_WRITE, 0,
+-                              NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+-   if (file == INVALID_HANDLE_VALUE)
+-      return;
+-   DWORD put;
+-   WriteFile(file, header, sizeof(header), &put, NULL);
+-   WriteFile(file, n9_data, n * sizeof(*n9_data), &put, NULL);
+-   CloseHandle(file);
+-}
+-
+                      /* 3122: at most one frame queued on the GPU */
+ extern int mesa9x_gpu_present;                          /* 3122: stw_st.c - no end-of-frame CPU wait */
+ extern void (*mesa9x_trace_hook)(const char *label, unsigned n, const uint32_t *v);
+@@ -413,7 +362,6 @@
+          static int front_tried = 0;
+          static uint32_t attempts, source16, source32, dst16;
+          ++attempts;
+-         ++n9_attempts;
+          static uint32_t nframes = 0, t_last = 0, t_frame = 0, frame_max = 0;
+          static int cpu_present = -1;
+          FBHDA_t *hda;
+@@ -544,12 +492,6 @@
+                      dst16 += hda->bpp == 16;
+                      ctx->flush(ctx, NULL, 0);
+                      nvshim_frame_end();
+-                     n9_frame(view_w, view_h,
+-                        res->format == PIPE_FORMAT_B5G6R5_UNORM ? 16 :
+-                        res->format == PIPE_FORMAT_B8G8R8X8_UNORM ? 32 : 0,
+-                        hda->bpp, view_x == 0 && view_y == 0 &&
+-                        !src_x && !src_y && view_w == (int)hda->width &&
+-                        view_h == (int)hda->height);
+                   }
+                }
+                /* once per ~2 s: frame rate + shim counters (kicks, flushed/read dwords, traps) */
+@@ -723,7 +665,6 @@
+ 
+    case DLL_PROCESS_DETACH:
+ #ifdef GALLIUM_NOUVEAU
+-      n9_save();
+       if (mesa9x_trace_hook)
+          nvt("wgl: DllMain DETACH hinst/lpvReserved", NULL, 2, (uint32_t)(uintptr_t)hinstDLL, (uint32_t)(uintptr_t)lpvReserved);
+ #endif
