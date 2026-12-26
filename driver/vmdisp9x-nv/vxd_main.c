@@ -1534,6 +1534,9 @@ DWORD __stdcall Device_IO_Control_proc(DWORD vmhandle, struct DIOCParams *params
 			NV_native_lastdiag(&diag, cnts);
 			memcpy(outBuf, &diag, sizeof(diag));
 			memcpy((BYTE*)outBuf + sizeof(diag), cnts, sizeof(cnts));
+			/* 3136: how the last trouble began, for a caller that knows it */
+			if(params->cbOutBuffer >= sizeof(diag) + sizeof(cnts) + sizeof(nv_evo_fail_t))
+				NV_native_firstfail((nv_evo_fail_t*)((BYTE*)outBuf + sizeof(diag) + sizeof(cnts)));
 			rc = 0;
 			break;
 		}

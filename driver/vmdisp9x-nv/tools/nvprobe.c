@@ -38,14 +38,19 @@ static void print_flip(FILE *o, const nv_evo_flip_t *f)
 		f->pre_objects, f->objects_val, f->post_objects);
 	fprintf(o, "  preamble: cursor0 %08lX->%08lX cursor1=%08lX cur_loops=%lu text_61e8=%08lX\n",
 		f->pre_cursor0, f->cur0_state, f->cur1_state, f->cur_loops, f->text_61e8);
+	fprintf(o, "  before  : ctrl=%08lX dmacb=%08lX put=%08lX get=%08lX intr1=%08lX vga=%08lX\n",
+		f->pre_ctrl, f->pre_dmacb, f->pre_put, f->pre_get, f->pre_intr1, f->pre_vga);
+	fprintf(o, "  release : ctrl %08lX->%08lX, %lu us (core fini; 0->0 = none needed)\n",
+		f->rel_before, f->rel_after, f->rel_us);
 	fprintf(o, "  recover : pre=%08lX post=%08lX (stuck-state nudge, 0x02xxxx -> +0x800000)\n",
 		f->fini_ctrl, f->fini_loops);
-	fprintf(o, "  channel : ctrl=%08lX accept_loops=%lu\n",
+	fprintf(o, "  channel : ctrl=%08lX after %lu us\n",
 		f->ctrl_after_init, f->accept_loops);
 	fprintf(o, "  ring    : put=%08lX get=%08lX  notify %08lX->%08lX sync_loops=%lu\n",
 		f->put_bytes, f->post_get, f->ntfy_pre, f->ntfy_post, f->sync_loops);
-	fprintf(o, "  superv  : unk10 acked %lu, unk20 acked %lu, unk40 acked %lu\n",
-		f->sv10, f->sv20, f->sv40);
+	fprintf(o, "  after   : ctrl=%08lX\n", f->post_ctrl);
+	fprintf(o, "  superv  : unk10 acked %lu, unk20 acked %lu, unk40 acked %lu, status %08lX\n",
+		f->sv10, f->sv20, f->sv40, f->post_sv);
 	fprintf(o, "  trap    : addr=%08lX data=%08lX   intr0=%08lX intr1=%08lX\n",
 		f->trapped_addr, f->trapped_data, f->intr0, f->intr1);
 	/* The notifier going non-zero = the channel actually processed our ring.
@@ -62,6 +67,19 @@ static void print_flip(FILE *o, const nv_evo_flip_t *f)
 	else
 		fprintf(o, "  => channel still did not drain (get=%08lX put=%08lX); engine init insufficient.\n",
 			f->post_get, f->put_bytes);
+}
+
+/* 3136: how the last trouble began (the retry overwrites the block above) */
+static void print_first(FILE *o, const nv_evo_fail_t *e)
+{
+	if(e->count == 0)
+	{
+		fprintf(o, "failed attempts since Windows started: 0\n");
+		return;
+	}
+	fprintf(o, "failed attempts since Windows started: %lu. The last trouble began with mode set %lu, %lux%lux%lu, %s:\n",
+		e->count, e->modeset, e->w, e->h, e->bpp, e->append ? "on the running channel" : "full init");
+	print_flip(o, &e->diag);
 }
 
 int main(int argc, char **argv)
@@ -470,7 +488,7 @@ int main(int argc, char **argv)
 	 * the display driver (e.g. a failed boot-time attempt). Read-only. */
 	if(argc >= 2 && strcmp(argv[1], "lastset") == 0)
 	{
-		struct { nv_evo_flip_t f; DWORD cnts[16]; } d;
+		struct { nv_evo_flip_t f; DWORD cnts[16]; nv_evo_fail_t first; } d;
 		memset(&d, 0, sizeof(d));
 		if(!DeviceIoControl(vxd, OP_NV_LASTSET, NULL, 0,
 			&d, sizeof(d), &ret, NULL))
@@ -498,6 +516,7 @@ int main(int argc, char **argv)
 			return 0;
 		}
 		print_flip(stdout, &d.f);
+		print_first(stdout, &d.first);
 		{
 			FILE *fp = fopen("nvlast.txt", "w");
 			if(fp)
@@ -505,6 +524,7 @@ int main(int argc, char **argv)
 				fprintf(fp, "counters: valid=%lu set=%lu ok=%lu last %lux%lux%lu\n",
 					d.cnts[0], d.cnts[1], d.cnts[2], d.cnts[3], d.cnts[4], d.cnts[5]);
 				print_flip(fp, &d.f);
+				print_first(fp, &d.first);
 				fclose(fp);
 				printf("(also written to nvlast.txt)\n");
 			}

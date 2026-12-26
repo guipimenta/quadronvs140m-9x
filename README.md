@@ -48,7 +48,10 @@ documentation as hardware references.
     submits with fences, a GART command ring, faster locks in Mesa.
   - 3124: Soldier of Fortune's opening cutscene no longer freezes Windows (the GPU
     TLB flush done nouveau's G84 way).
-- **Full driver, newest** · [v3135](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3135)
+- **Full driver, newest** · [v3136](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3136)
+  fixes games and mode changes after the panel was switched off to save power
+  ([cause and tests](docs/EVO_POWER.md)). It includes everything from v3135.
+- **Earlier full driver** · [v3135](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3135)
   runs the GPU at its fast clocks while a 3D program runs and at normal clocks otherwise,
   by itself ([how it works](docs/CLOCKS.md)). It includes the v3134 update.
 - **System-wide 3D update** · [v3134](https://github.com/guipimenta/quadronvs140m-9x/releases/tag/v3134)
@@ -88,8 +91,8 @@ documentation as hardware references.
   harness), `remote/` (drives the T61 over the LAN: files, runs, input,
   screenshots, debugger, reboots).
 - `analysis/` — our RE write-ups (the raw proprietary binaries are gitignored).
-- `docs/` — roadmap, the M3 plan, `HW3D_PLAN.md` (GPU 3D, build by build) and
-  `CLOCKS.md` (automatic GPU clocks).
+- `docs/` — roadmap, the M3 plan, `HW3D_PLAN.md` (GPU 3D, build by build),
+  `CLOCKS.md` (automatic GPU clocks) and `EVO_POWER.md` (the display after a panel switch-off).
 
 ## Build
 

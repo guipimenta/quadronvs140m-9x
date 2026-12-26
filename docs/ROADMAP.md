@@ -89,6 +89,7 @@ commit in `driver/PROVENANCE.txt`). Our additions are `vxd_nv.{c,h}`,
     mini-VDD SET_ADAPTER_POWER_STATE hook and the VPOWERD Power_Event message are also
     handled (logged; a resume arms a ~2 s fallback re-init check from the blit timer).
     Verified on the T61: desktop recovers perfectly after a panel off/on.
+    **Corrected in 3136:** the desktop came back, but the channel was damaged and the next mode change failed. See docs/EVO_POWER.md.
   - M4.6 shadow-blit performance **(build 3043, DONE 2026-10-22, 110 -> 6 cycles/pixel):** row-wise
     rep movsd / tight conversion loops instead of per-pixel indirect calls
     (3042: no gain, the bus was the limit at ~110 cycles/pixel); MTRR.VXD

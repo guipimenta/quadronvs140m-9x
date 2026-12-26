@@ -81,6 +81,6 @@ Build with tools/remote/build_phase9.sh NEW_DIRECTORY WIN98_EXPORTS release.
 Package NEW_DIRECTORY/mesa3d.dll. Both profiling modes are test-only.
 SHA-256 a884323cb4c82a0e3be9e854a3926acb5226cebf8f7f07496907528bb8db1656
 
-Build 3135 ships the mesa3d.dll of release 3134 unchanged. Its shim reports
+Builds 3135 and 3136 ship the mesa3d.dll of release 3134 unchanged. Its shim reports
 3134. Build it with tools/remote/build_phase15.sh NEW_DIRECTORY WIN98_EXPORTS.
 SHA-256 abe9f5eb1edd41d5f2626d2af8fc17b644c564a9747456295169fb9b1e033fa3

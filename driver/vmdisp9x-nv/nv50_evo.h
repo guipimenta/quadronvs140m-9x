@@ -120,6 +120,14 @@
 #define NV50_CHAN_CTRL_DMA_ENABLED   0x00000010UL   /* STAT bit4 */
 #define NV50_CHAN_CTRL_INIT          0x01000013UL   /* 0x01000003 | DMA_ENABLED */
 #define NV50_CHAN_CTRL_BUSY          0x80000000UL
+/* STAT bits 20:16, the channel's state. Seen on the T61: 0 released, 2 and 3 on
+ * the way out of the VBIOS's hands, 7 the VBIOS has the display, 9 and A after
+ * the init, B idle, D to F at work. */
+#define NV50_CHAN_STATE              0x001F0000UL
+#define NV50_CHAN_STATE_VBIOS        0x00070000UL
+#define NV50_CHAN_STATE_ACTIVE       0x001E0000UL   /* nouveau waits until these are 0 after a fini */
+#define NV50_PDISP_INTR_1_VBIOS      0x00000100UL   /* the VBIOS took the display       */
+#define NV50_PTIMER_TIME_0           0x00009400UL   /* nanoseconds, low half            */
 
 /* ctxdma object (6 dwords) built in display instance memory. class 0x3d.
  * flags0 for a linear VRAM, RW surface on G86 = 0x0019003d (= 0x3d | RW 0x80000
@@ -224,17 +232,17 @@ typedef struct nv_evo_flip
 	unsigned long intr1;         /* 0x610024 */
 	unsigned long post_objects;  /* 0x610010 */
 
-	unsigned long accept_loops;  /* polls until channel accepted DMA        */
+	unsigned long accept_loops;  /* us until the channel accepted DMA (3135: polls) */
 	unsigned long idle_loops;    /* polls until GET reached PUT (or timeout)*/
 
 	/* r3 instrumentation: isolate WHY the channel does/doesn't fetch. */
-	unsigned long push_hdr0;     /* VRAM readback: 1st real method header   */
-	unsigned long push_hdr1;     /* VRAM readback: 2nd real method header   */
+	unsigned long pre_intr1;     /* 3136: 0x610024 before                    */
+	unsigned long pre_vga;       /* 3136: 0x6194e8 before (3 = VBIOS has it) */
 	unsigned long ctrl_after_init;/* CTRL read immediately after the 0x..13 write */
-	unsigned long dmacb_rb;      /* DMA_CB read back after we wrote it       */
-	unsigned long get_after;     /* GET sampled right after PUT write        */
-	unsigned long get_mid;       /* GET sampled after a short spin           */
-	unsigned long unk30;         /* 0x610030 (UNK30_CTRL; clock-change ack)  */
+	unsigned long rel_before;    /* 3136: ch0 STAT before the core fini      */
+	unsigned long rel_after;     /* 3136: ... after it (0 = there was none)  */
+	unsigned long rel_us;        /* 3136: how long it took                   */
+	unsigned long post_sv;       /* 0x610030, supervisor status after        */
 	unsigned long fini_ctrl;     /* CTRL after quiescing the VBIOS channel   */
 	unsigned long fini_loops;    /* polls until active bits (0x1e0000) clear */
 
@@ -255,6 +263,17 @@ typedef struct nv_evo_flip
 
 	unsigned long build;
 } nv_evo_flip_t;
+
+/* 3136: the first failed attempt after a good one (OP_NV_LASTSET appends it
+ * when the caller's buffer has room). */
+typedef struct nv_evo_fail
+{
+	unsigned long count;         /* failed attempts since Windows started, 0 = the rest is empty */
+	unsigned long w, h, bpp;
+	unsigned long append;        /* 1 = on the running channel, 0 = full init */
+	unsigned long modeset;       /* which mode set since Windows started      */
+	nv_evo_flip_t diag;
+} nv_evo_fail_t;
 
 /* How far NV_evo_flip got, for post-mortem when ok==0. */
 #define NV_FLIP_STAGE_ENTER     0
@@ -281,8 +300,9 @@ unsigned long NV_hw_bpp(unsigned long bpp);
 unsigned long NV_hw_pitch(unsigned long w, unsigned long bpp);   /* 256-byte aligned scanout pitch */
 int NV_native_modeset(unsigned long w, unsigned long h, unsigned long bpp);
 /* Copy the last native mode-set diagnostic + counters (valid/set/ok hits and
- * the last requested w/h/bpp; cnts must hold 6 dwords). For OP_NV_LASTSET. */
+ * the last requested w/h/bpp; cnts must hold 16 dwords). For OP_NV_LASTSET. */
 void NV_native_lastdiag(nv_evo_flip_t *out, unsigned long *cnts);
+void NV_native_firstfail(nv_evo_fail_t *out);
 /* ---- M4.4: hardware cursor on head0 ----
  * Only active once the native path owns the engine (NV_cursor_hw). The image
  * is built from the already-expanded 32-bit AND/XOR masks of vmdisp9x's

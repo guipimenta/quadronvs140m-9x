@@ -199,6 +199,13 @@ static unsigned long nv_ring_pos = 0;
 static unsigned long nv_objects_val = 0;   /* PDISP_OBJECTS we programmed */
 static long          nv_resume_ticks = 0;  /* M4.5: countdown to the post-resume check */
 
+/* The commit went through: the notifier was posted and our ring has been read
+ * to its end. */
+static int commit_ok(const nv_evo_flip_t *d)
+{
+	return d->ntfy_post != 0 && d->post_get == d->put_bytes;
+}
+
 /* M4.5: did somebody else (VBIOS POST after a resume, INT 10h after a
  * full-screen DOS box) reprogram the display engine behind our back? Then our
  * core channel, RAMHT and ring are gone and the next modeset must run the full
@@ -210,11 +217,14 @@ int NV_hw_lost(void)
 		return 0;
 	obj  = NV_rd32(NV50_PDISP_OBJECTS);
 	stat = NV_rd32(NV50_PDISP_CHAN_STAT(0));
-	dbg_printf("NV_hw_lost? objects %lX (ours %lX) ch0 stat %lX\n", obj, nv_objects_val, stat);
-	if(obj == nv_objects_val && (stat & NV50_CHAN_CTRL_DMA_ENABLED))
+	/* 3136: the VBIOS has the display again (panel off, INT 10h: the VDD goes
+	 * through VGA). Our objects and DMA_ENABLED stay readable then, but the
+	 * channel only fetches and executes nothing: an append stalls. */
+	if(obj == nv_objects_val && (stat & NV50_CHAN_CTRL_DMA_ENABLED) &&
+	   (stat & NV50_CHAN_STATE) != NV50_CHAN_STATE_VBIOS)
 		return 0;
-	dbg_printf("NV: display engine state LOST (objects %lX, ours %lX, ch0 stat %lX) - full re-init on the next modeset\n",
-		obj, nv_objects_val, stat);
+	dbg_printf("NV: display engine state LOST (objects %lX, ours %lX, ch0 stat %lX, intr1 %lX) - full re-init on the next modeset\n",
+		obj, nv_objects_val, stat, NV_rd32(NV50_PDISP_INTR_1));
 	nv_owned    = 0;
 	nv_ring_pos = 0;
 	return 1;
@@ -263,13 +273,89 @@ static void evo_service_sv(nv_evo_flip_t *out)
 	}
 }
 
+/* "steal display away from vbios" (nouveau nv50_disp_init): only while the
+ * VBIOS has it. The channel goes from state 7 to 2. */
+static void evo_take_from_vbios(void)
+{
+	if(!(NV_rd32(NV50_PDISP_INTR_1) & NV50_PDISP_INTR_1_VBIOS))
+		return;
+	NV_wr32(NV50_PDISP_INTR_1, NV50_PDISP_INTR_1_VBIOS);
+	NV_wr32(0x006194e8UL, NV_rd32(0x006194e8UL) & ~1UL);
+	(void)wait_bits(0x006194e8UL, 2, 0, 100000UL);
+}
+
+/* "attempt to unstick channel from some unknown state" (nv50_disp_core_init) */
+static void evo_unstick(void)
+{
+	unsigned long tmp = NV_rd32(NV50_PDISP_CHAN_STAT(0));
+	if((tmp & 0x009F0000UL) == 0x00020000UL)
+		NV_wr32(NV50_PDISP_CHAN_STAT(0), tmp | 0x00800000UL);
+	tmp = NV_rd32(NV50_PDISP_CHAN_STAT(0));
+	if((tmp & 0x003F0000UL) == 0x00030000UL)
+		NV_wr32(NV50_PDISP_CHAN_STAT(0), tmp | 0x00600000UL);
+}
+
+/* Wait until these bits of the core channel's state are clear, 2 s at most as in
+ * nouveau (the count is for a timer that stands still). Returns microseconds and
+ * the state that ended the wait: BUSY flickers during the init, so reading it
+ * again afterwards can mislead. nouveau services the supervisor from an
+ * interrupt; here it is done meanwhile. */
+static unsigned long evo_wait_clear(unsigned long bits, unsigned long *stat, nv_evo_flip_t *out)
+{
+	unsigned long t0 = NV_rd32(NV50_PTIMER_TIME_0), polls;
+	for(polls = 0; polls < 4000000UL; polls++)
+	{
+		evo_service_sv(out);
+		*stat = NV_rd32(NV50_PDISP_CHAN_STAT(0));
+		if(!(*stat & bits))
+			break;
+		if(NV_rd32(NV50_PTIMER_TIME_0) - t0 > 2000000000UL)
+			break;
+	}
+	return (NV_rd32(NV50_PTIMER_TIME_0) - t0) / 1000UL;
+}
+
+/* 3136: shut our own core channel down before it is set up anew (nouveau:
+ * nv50_disp_pioc_fini for the cursors, then nv50_disp_core_fini).
+ *
+ * Until 3135 the init was simply run again. After a panel off/on the channel
+ * is still allocated: taking the display back and unsticking it brings it to
+ * life again (state B, GET where it was), and PUT = 0 then sent it through
+ * stale memory into a trap that only a restart of Windows cleared.
+ *
+ * The shutdown raises a supervisor stage, which must be serviced. Nothing
+ * happens at boot: the VBIOS drives the display without the DMA channel. */
+static void evo_core_release(nv_evo_flip_t *out)
+{
+	unsigned long i;
+
+	out->rel_before = NV_rd32(NV50_PDISP_CHAN_STAT(0));
+	if(!(out->rel_before & NV50_CHAN_CTRL_DMA_ENABLED))
+		return;
+
+	evo_take_from_vbios();
+	evo_unstick();
+
+	for(i = 0; i < 2; i++)
+	{
+		NV_wr32(NV50_PDISP_CURSOR_CTRL2(i), NV_rd32(NV50_PDISP_CURSOR_CTRL2(i)) & ~NV50_PDISP_CURSOR_CTRL2_ON);
+		(void)wait_bits(NV50_PDISP_CURSOR_CTRL2(i), NV50_PDISP_CURSOR_CTRL2_STATUS, 0, 100000UL);
+	}
+
+	NV_wr32(NV50_PDISP_CHAN_STAT(0), NV_rd32(NV50_PDISP_CHAN_STAT(0)) & ~NV50_CHAN_CTRL_DMA_ENABLED);
+	NV_wr32(NV50_PDISP_CHAN_STAT(0), NV_rd32(NV50_PDISP_CHAN_STAT(0)) & ~3UL);
+	out->rel_us = evo_wait_clear(NV50_CHAN_STATE_ACTIVE, &out->rel_after, out);
+	dbg_printf("evo core fini: ch0 stat %lX -> %lX, %lu us%s\n", out->rel_before, out->rel_after, out->rel_us,
+		(out->rel_after & NV50_CHAN_STATE_ACTIVE) ? " - TIMEOUT" : "");
+}
+
 /* Reserve `nd` dwords in the live core ring (nouveau evo_wait): when the 4 KiB
  * ring would overflow, write a JUMP-to-0 at the current position, reset PUT to
  * 0 and wait for GET to follow. Returns the dword index to write at, or -1. */
 static long evo_ring_begin(unsigned long nd)
 {
 	unsigned long g;
-	if(!nv_owned)
+	if(!nv_owned || NV_hw_lost())
 		return -1;
 	if(nv_ring_pos + nd + 1 > 1000)
 	{
@@ -284,6 +370,8 @@ static long evo_ring_begin(unsigned long nd)
 		if(g == 200000UL)
 		{
 			dbg_printf("evo_ring_begin: wrap timeout, GET=%lX\n", NV_rd32(NV50_PDISP_USER_GET(0)));
+			nv_owned    = 0;   /* 3136: stalled like an append, the next mode set starts anew */
+			nv_ring_pos = 0;
 			return -1;
 		}
 		nv_ring_pos = 0;
@@ -364,7 +452,7 @@ static int NV_evo_takeover(nv_evo_flip_t *out, unsigned long w, unsigned long h,
 	unsigned long owh    = NV50_EVO_WH(1024UL, 768UL);        /* panel output         */
 	unsigned long scale  = (w == 1024 && h == 768) ? 0UL : 9UL; /* SCALE_CTRL        */
 	unsigned long depth  = (hwbpp == 32) ? 0x0000CF00UL : 0x0000E800UL;
-	unsigned long i, guard, tmp, dmacb, put;
+	unsigned long i, guard, tmp, dmacb, put, t_fire;
 
 	memset(out, 0, sizeof(nv_evo_flip_t));
 	out->build      = NV_BUILD;
@@ -387,6 +475,11 @@ static int NV_evo_takeover(nv_evo_flip_t *out, unsigned long w, unsigned long h,
 	out->pre_objects = NV_rd32(NV50_PDISP_OBJECTS);
 	out->pre_ctrl    = NV_rd32(NV50_PDISP_CHAN_STAT(ch));
 	out->pre_cursor0 = NV_rd32(NV50_PDISP_CURSOR_CTRL2(0));
+	out->pre_dmacb   = NV_rd32(NV50_PDISP_CHAN_DMA_CB(ch));
+	out->pre_put     = NV_rd32(NV50_PDISP_USER_PUT(ch));
+	out->pre_get     = NV_rd32(NV50_PDISP_USER_GET(ch));
+	out->pre_intr1   = NV_rd32(NV50_PDISP_INTR_1);
+	out->pre_vga     = NV_rd32(0x006194e8UL);
 
 	/* 1. optional test pattern (never for the display-driver path). */
 	if(pattern)
@@ -408,6 +501,8 @@ static int NV_evo_takeover(nv_evo_flip_t *out, unsigned long w, unsigned long h,
 		i = (unsigned long)ri;
 		goto build_ring;
 	}
+
+	evo_core_release(out);   /* before its objects and ring are overwritten */
 
 	/* 2. instance memory: RAMHT + fb ctxdma (NvEvoVRAM_LP, all VRAM) + notifier
 	 *    ctxdma (NvEvoSync, the 4 KiB notifier buffer). */
@@ -442,12 +537,7 @@ static int NV_evo_takeover(nv_evo_flip_t *out, unsigned long w, unsigned long h,
 		NV_wr32(NV50_PDISP_DAC_DPMS_CTRL(i), 0x00550000UL | NV50_PDISP_DAC_DPMS_PENDING);
 		NV_wr32(NV50_PDISP_DAC_CLK_CTRL1(i), 0x00000001UL);
 	}
-	if(NV_rd32(NV50_PDISP_INTR_1) & 0x100UL)   /* "text mode" step */
-	{
-		NV_wr32(NV50_PDISP_INTR_1, 0x100UL);
-		NV_wr32(0x006194e8, NV_rd32(0x006194e8) & ~1UL);
-		(void)wait_bits(0x006194e8, 2, 0, 100000UL);
-	}
+	evo_take_from_vbios();
 	out->text_61e8 = NV_rd32(0x006194e8);
 
 	out->cur_loops = 0;        /* cursor-channel activation (both heads) */
@@ -473,13 +563,8 @@ static int NV_evo_takeover(nv_evo_flip_t *out, unsigned long w, unsigned long h,
 	 * It BEGINS with two stuck-state recovery writes. After the r7 preamble the
 	 * channel sits in state 0x02xxxx - exactly the state the first conditional
 	 * exists for (r7 omitted these and the channel never fetched). */
-	tmp = NV_rd32(NV50_PDISP_CHAN_STAT(ch));
-	out->fini_ctrl = tmp;                              /* state before recovery */
-	if((tmp & 0x009F0000UL) == 0x00020000UL)
-		NV_wr32(NV50_PDISP_CHAN_STAT(ch), tmp | 0x00800000UL);
-	tmp = NV_rd32(NV50_PDISP_CHAN_STAT(ch));
-	if((tmp & 0x003F0000UL) == 0x00030000UL)
-		NV_wr32(NV50_PDISP_CHAN_STAT(ch), tmp | 0x00600000UL);
+	out->fini_ctrl  = NV_rd32(NV50_PDISP_CHAN_STAT(ch)); /* state before recovery */
+	evo_unstick();
 	out->fini_loops = NV_rd32(NV50_PDISP_CHAN_STAT(ch)); /* state after recovery */
 
 	dmacb = (push >> 8) | NV50_DMA_CB_LOCATION_VRAM | NV50_DMA_CB_VALID;
@@ -490,10 +575,12 @@ static int NV_evo_takeover(nv_evo_flip_t *out, unsigned long w, unsigned long h,
 	NV_wr32(NV50_PDISP_CHAN_STAT(ch), tmp | NV50_CHAN_CTRL_DMA_ENABLED);
 	NV_wr32(NV50_PDISP_USER_PUT(ch),  0);
 	NV_wr32(NV50_PDISP_CHAN_STAT(ch), NV50_CHAN_CTRL_INIT);   /* 0x01000013 */
-	out->accept_loops    = wait_bits(NV50_PDISP_CHAN_STAT(ch), NV50_CHAN_CTRL_BUSY, 0, 100000UL);
-	out->ctrl_after_init = NV_rd32(NV50_PDISP_CHAN_STAT(ch));
+	out->accept_loops    = evo_wait_clear(NV50_CHAN_CTRL_BUSY, &out->ctrl_after_init, out);   /* 3136: microseconds */
 	out->dmacb_val       = dmacb;
-	out->stage           = NV_FLIP_STAGE_ACCEPTED;
+	dbg_printf("evo core init: ch0 stat %lX, %lu us%s\n", out->ctrl_after_init, out->accept_loops,
+		(out->ctrl_after_init & NV50_CHAN_CTRL_BUSY) ? " - TIMEOUT" : "");
+	if(!(out->ctrl_after_init & NV50_CHAN_CTRL_BUSY))
+		out->stage   = NV_FLIP_STAGE_ACCEPTED;
 	NV_blog(0x203);
 
 	/* 5. point the engine at our instance memory. */
@@ -589,6 +676,7 @@ build_ring:
 	out->ntfy_pre = NV_vram_rd32(notify);
 	NV_wr32(NV50_PDISP_INTR_0, 0x00010000UL << ch);
 	NV_wr32(NV50_PDISP_TRAPPED_ADDR, 0x90000000UL);
+	t_fire = NV_rd32(NV50_PTIMER_TIME_0);
 	NV_wr32(NV50_PDISP_USER_PUT(ch), put);
 	NV_blog(0x205);
 
@@ -601,9 +689,10 @@ build_ring:
 	 * their acks. Service them while waiting for the completion notifier. */
 	/* M4.5: a normal append drains in a few iterations; cap it so a stalled
 	 * append fails fast and the caller can re-init. The full first takeover
-	 * needs the long count for the real supervisor handshake. */
+	 * needs the long count for the real supervisor handshake. 3136: a channel
+	 * that did not shut down is not worth the long wait either. */
 	{
-	unsigned long guard_max = nv_owned ? 300000UL : 2000000UL;
+	unsigned long guard_max = (nv_owned || (out->rel_after & NV50_CHAN_STATE_ACTIVE)) ? 300000UL : 2000000UL;
 	for(guard = 0; guard < guard_max; guard++)
 	{
 		evo_service_sv(out);
@@ -615,6 +704,16 @@ build_ring:
 	}
 	out->sync_loops = guard;
 	out->ntfy_post  = NV_vram_rd32(notify);
+	t_fire          = (NV_rd32(NV50_PTIMER_TIME_0) - t_fire) / 1000UL;
+	/* 3136: the notifier alone does not prove that THIS ring ran (3135 took the
+	 * one of a stalled append for it): GET must have arrived at PUT as well. */
+	if(out->ntfy_post != 0)
+		for(out->idle_loops = 0; out->idle_loops < 200000UL; out->idle_loops++)
+		{
+			evo_service_sv(out);
+			if(NV_rd32(NV50_PDISP_USER_GET(ch)) == put)
+				break;
+		}
 	NV_blog(0x206);
 
 	/* 8. post-flip snapshot. */
@@ -626,6 +725,7 @@ build_ring:
 	out->intr0        = NV_rd32(NV50_PDISP_INTR_0);
 	out->intr1        = NV_rd32(NV50_PDISP_INTR_1);
 	out->post_objects = NV_rd32(NV50_PDISP_OBJECTS);
+	out->post_sv      = NV_rd32(NV50_PDISP_UNK30);
 	out->stage        = NV_FLIP_STAGE_DONE;
 	out->ok           = 1;
 
@@ -636,7 +736,7 @@ build_ring:
 	 * instead of appending to a stalled channel. */
 	if(nv_owned)
 	{
-		if(out->ntfy_post != 0)
+		if(commit_ok(out))
 		{
 			nv_ring_pos = i;
 		}
@@ -648,24 +748,26 @@ build_ring:
 			 * re-runs the full init (which re-does the stuck-state recovery). */
 			dbg_printf("NV_evo_takeover: append stalled (get=%lX put=%lX), dropping engine claim\n",
 				out->post_get, out->post_put);
+			dbg_printf("  ch0 stat %lX -> %lX, intr1 %lX -> %lX, sv %lX, trap %lX/%lX\n",
+				out->pre_ctrl, out->post_ctrl, out->pre_intr1, out->intr1, out->post_sv, out->trapped_addr, out->trapped_data);
 			nv_owned    = 0;
 			nv_ring_pos = 0;
 		}
 	}
-	else if(out->ntfy_post != 0 && (out->intr0 & (0x00010000UL << ch)) == 0)
+	else if(commit_ok(out) && (out->intr0 & (0x00010000UL << ch)) == 0)
 	{
 		nv_owned       = 1;
 		nv_ring_pos    = i;
 		nv_objects_val = out->objects_val;
 	}
-	if(nv_owned && out->ntfy_post != 0)
+	if(nv_owned && commit_ok(out))
 	{
 		nv_cur_mode_w = w;
 		nv_cur_mode_h = h;
 	}
 
-	dbg_printf("NV_evo_takeover: %lux%lux%lu fb=%lX ntfy=%lX get=%lX put=%lX\n",
-		w, h, bpp, fb, out->ntfy_post, out->post_get, out->post_put);
+	dbg_printf("NV_evo_takeover: %lux%lux%lu fb=%lX ntfy=%lX get=%lX put=%lX, %lu us\n",
+		w, h, bpp, fb, out->ntfy_post, out->post_get, out->post_put, t_fire);
 	return 1;
 }
 
@@ -682,6 +784,11 @@ int NV_evo_flip(nv_evo_flip_t *out)
  * OP_NV_LASTSET even after a failed boot-time attempt (Windows falls back to
  * VGA but the VxD stays loaded). */
 static nv_evo_flip_t nv_last_diag = {0};
+/* 3136: how the last trouble began. nv_last_diag shows the latest attempt only,
+ * and the retry right after a stalled append overwrote the interesting one.
+ * Written by the first failed attempt after a good one, then left alone. */
+static nv_evo_fail_t nv_first_fail = {0};
+static unsigned long nv_failing = 0;
 static unsigned long nv_cnt_valid = 0;   /* NV_native_valid() hits          */
 static unsigned long nv_cnt_set   = 0;   /* NV_native_modeset() attempts    */
 static unsigned long nv_cnt_ok    = 0;   /* ...of which succeeded           */
@@ -709,6 +816,25 @@ unsigned long nv_dbg_branch      = 0;
 unsigned long nv_dbg_phylin      = 0;  /* hda->vram_phylin at the hook       */
 unsigned long nv_dbg_init        = 0;  /* backend init: 1=VBE, 2=native      */
 unsigned long nv_dbg_fbhda       = 0;  /* OP_FBHDA_SETUP calls (=nvmini.drv loaded) */
+
+static void note_failure(unsigned long w, unsigned long h, unsigned long bpp, unsigned long append)
+{
+	nv_first_fail.count++;
+	if(nv_failing)
+		return;
+	nv_failing = 1;
+	nv_first_fail.w      = w;
+	nv_first_fail.h      = h;
+	nv_first_fail.bpp    = bpp;
+	nv_first_fail.append = append;
+	nv_first_fail.modeset = nv_cnt_set;
+	memcpy(&nv_first_fail.diag, &nv_last_diag, sizeof(nv_evo_flip_t));
+}
+
+void NV_native_firstfail(nv_evo_fail_t *out)
+{
+	memcpy(out, &nv_first_fail, sizeof(nv_evo_fail_t));
+}
 
 void NV_native_lastdiag(nv_evo_flip_t *out, unsigned long *cnts)
 {
@@ -757,32 +883,37 @@ int NV_native_modeset(unsigned long w, unsigned long h, unsigned long bpp)
 		NV_hw_lost();
 		was_owned = nv_owned;
 		ok = NV_evo_takeover(&nv_last_diag, w, h, bpp, 0, nv_boot_pattern ? 1 : 0);
-		if(ok && nv_last_diag.ntfy_post != 0)
+		if(ok && commit_ok(&nv_last_diag))
 		{
 			nv_cnt_ok++;
+			nv_failing = 0;
 			dbg_printf("NV_native_modeset %lux%lux%lu OK%s\n", w, h, bpp,
 				was_owned ? "" : " (full engine init)");
 			if(!was_owned)
 				NV_cursor_restore();   /* image + visibility were lost with the engine */
 			return 1;
 		}
+		note_failure(w, h, bpp, was_owned);
 		/* M4.5: an append that stalled just dropped nv_owned - retry once from
 		 * scratch (full RAMHT/channel/preamble/head rebuild). */
 		if(was_owned && !nv_owned)
 		{
 			dbg_printf("NV_native_modeset: append stalled, retrying with full engine init\n");
 			ok = NV_evo_takeover(&nv_last_diag, w, h, bpp, 0, nv_boot_pattern ? 1 : 0);
-			if(ok && nv_last_diag.ntfy_post != 0)
+			if(ok && commit_ok(&nv_last_diag))
 			{
 				nv_cnt_ok++;
+				nv_failing = 0;
 				dbg_printf("NV_native_modeset %lux%lux%lu OK (full init after stall)\n", w, h, bpp);
 				NV_cursor_restore();
 				return 1;
 			}
+			note_failure(w, h, bpp, 0);
 		}
 	}
-	dbg_printf("NV_native_modeset %lux%lux%lu FAILED stage=%lu ntfy=%lX\n",
-		w, h, bpp, nv_last_diag.stage, nv_last_diag.ntfy_post);
+	dbg_printf("NV_native_modeset %lux%lux%lu FAILED stage=%lu ntfy=%lX get=%lX put=%lX ch0 stat=%lX, failures %lu\n",
+		w, h, bpp, nv_last_diag.stage, nv_last_diag.ntfy_post, nv_last_diag.post_get, nv_last_diag.put_bytes,
+		nv_last_diag.post_ctrl, nv_first_fail.count);
 	return 0;
 }
 
