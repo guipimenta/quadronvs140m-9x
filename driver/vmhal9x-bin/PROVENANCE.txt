@@ -77,3 +77,7 @@ Build 3129 uses vmhal3d-submit.patch after vmhal3d-texenv.patch. Rebuild
 with tools/remote/build_phase3.sh NEW_DIRECTORY and use submit/vmhal3d.dll.
 The separate vmhal3d-tlarrays.patch and profiling code are excluded.
 SHA-256 dc2ac3bf88099ac67309a43195f5c22d8077d1f8ee7c27a7b71916f4c6701b12
+
+Build 3135 ships the vmhal3d.dll of releases 3133 and 3134 unchanged. Build
+it with tools/remote/build_phase14.sh NEW_DIRECTORY WIN98_EXPORTS hal.
+SHA-256 aa1670feca844a5af124a21d295a7f7bb842573295b4149fccf32aeff990220a

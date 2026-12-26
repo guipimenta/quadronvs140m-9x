@@ -249,6 +249,7 @@ void __stdcall Power_Event_proc(DWORD event, DWORD flags)
 #ifdef NV_DETECT
 	if(event == 2 || event == 3 || event == 5 || event == 6)
 		NV_power_notify(1);
+	NV_clock_leave(event == 1 || event == 4);        /* 3135: asleep only at normal clocks */
 #endif
 }
 
@@ -262,6 +263,7 @@ DWORD __cdecl set_adapter_power_state_proc(DWORD devnode, DWORD state)
 	dbg_printf("SET_ADAPTER_POWER_STATE: devnode=%lX state=%lX\n", devnode, state);
 #ifdef NV_DETECT
 	NV_power_notify(state);
+	NV_clock_leave(state != 1);
 #endif
 	return 1;
 }
@@ -1620,6 +1622,9 @@ void Device_Exit_proc(DWORD VM)
 {
 #ifdef SVGA
 	SVGA_HW_disable();
+#endif
+#ifdef NV_DETECT
+	NV_clock_leave(1);                               /* 3135 */
 #endif
 
 	dbg_printf(dbg_destroy);

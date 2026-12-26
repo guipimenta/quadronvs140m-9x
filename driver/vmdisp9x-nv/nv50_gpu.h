@@ -99,4 +99,9 @@ void NV_gpu_release(unsigned long tag);                        /* 3110: DIOC_CLO
 void NV_proc_open(unsigned long tag);                          /* 3117: DIOC_OPEN */
 int  NV_proc_close(unsigned long tag);                         /* 3117: DIOC_CLOSEHANDLE; 1 = that was the process's last handle */
 
+/* 3135, nv50_clock.c: fast clocks while a program has the GPU */
+int  NV_clock_start(void);                                     /* 0 = the GPU cannot be used until restart */
+void NV_clock_stop(void);
+void NV_clock_leave(int leaving);                              /* Windows ends or sleeps (1), or is back (0) */
+
 #endif /* NV50_GPU_H */

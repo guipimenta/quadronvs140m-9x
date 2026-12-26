@@ -1,0 +1,8 @@
+REGEDIT4
+
+; clock-off.reg - build 3135: always the normal GPU clocks, also in games
+; Read by nvmini.vxd at the first 3D program after Windows starts: restart Windows after importing it.
+
+[HKEY_LOCAL_MACHINE\Software\vmdisp9x\vesa]
+"ClockBoost"="0"
+

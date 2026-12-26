@@ -1828,6 +1828,13 @@ int NV_gpu_acquire(unsigned long tag, unsigned long *owner)
 	{
 		dbg_printf("NV_gpu_acquire: tag %lX takes the channel (was %lX, ready=%d)\n", tag, g_gpu_owner, g_chan_ready);
 		g_gpu_owner = tag;
+		if(!NV_clock_start())           /* 3135: fast clocks, before the program draws */
+		{
+			dbg_printf("NV_gpu_acquire: the GPU stays paused, no 3D until restart\n");
+			g_gpu_owner = 0;
+			if(owner) *owner = 0;
+			return 0;
+		}
 		if(g_chan_ready) gpu_chan_restart();
 	}
 	return 1;
@@ -1839,6 +1846,7 @@ void NV_gpu_release(unsigned long tag)
 	{
 		dbg_printf("NV_gpu_release: tag %lX closed its handle, channel free\n", tag);
 		g_gpu_owner = 0;
+		NV_clock_stop();                /* 3135: normal clocks, in a few seconds */
 	}
 }
 

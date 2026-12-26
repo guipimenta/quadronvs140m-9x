@@ -695,7 +695,7 @@ void Cancel_Time_Out(DWORD handle)
 	_asm pop esi
 }
 
-DWORD Get_System_Time()
+DWORD __declspec(naked) Get_System_Time()
 {
 	VMMJmp(Get_System_Time);
 	return 0; /* never reached */

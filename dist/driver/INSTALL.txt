@@ -131,6 +131,30 @@ GoldSrc-shaped frame (600 glBegin/glEnd quads over 72 textures, 32 lightmap patc
 The autoexec.cfg in the half-life folder is the SOFTWARE-renderer speed config; on
 the GPU path it is optional (r_dynamic 0 and gl_picmip 1 still cut texture updates
 and texture memory).
+Build 3135 - FAST GPU CLOCKS WHILE A 3D PROGRAM RUNS, NORMAL CLOCKS OTHERWISE
+This is a full package. It also contains mesa3d.dll and vmhal3d.dll of update 3134.
+Back up every file you replace in C:\WINDOWS\SYSTEM first.
+- From 3134: copy nvmini.vxd to C:\WINDOWS\SYSTEM and restart Windows.
+- From 3126 to 3133: in Safe Mode, copy nvmini.vxd, mesa3d.dll and vmhal3d.dll to
+  C:\WINDOWS\SYSTEM, then restart normally. If you used the 3133 GTA III update, move its
+  mesa3d.dll and vmhal3d.dll out of the game folder.
+- Earlier builds or a new setup: follow the steps at the top of this file.
+If Windows does not start with the new nvmini.vxd: start in DOS mode (Command prompt only)
+and copy your backup over it.
+For the Quadro NVS 140M of the ThinkPad T61 (G86 with 128 MB); on any other chip or memory
+setup the driver leaves the clocks alone.
+- When a program starts using the GPU (Direct3D or OpenGL), the driver raises the core
+  from 275 to 400 MHz and the memory from 302 to 600 MHz at 1.20 V, the values NVIDIA's
+  Windows XP driver uses in games. The PC stands still for about 0.4 s, once.
+- 5 seconds after the last such program ended, and before Windows shuts down or sleeps,
+  everything goes back to normal. 3D screen savers count as 3D programs.
+- At 95 degrees C the clocks go back to normal until the program ends.
+- Measured on the T61: GTA 3 at 800x600 went from 35 to 43 fps (first pass of a test route).
+- Not tested: standby and wake, other games at the fast clocks, other laptops.
+- To switch it off: import clock-off.reg and restart Windows (clock-on.reg: on again).
+- If the PC beeps and stands still while a 3D program starts or ends, the video memory
+  did not come back from the change: switch the PC off and on and import clock-off.reg.
+
 Build 3132 - SHARED NV50 VERTEX UPLOADS
 Back up mesa3d.dll and nvmini.vxd. In Safe Mode, copy both from this
 package to C:\WINDOWS\SYSTEM. If upgrading from before 3129, also

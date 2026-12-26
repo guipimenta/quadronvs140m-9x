@@ -1580,6 +1580,8 @@ C:\nvkick.txt, C:\nvclk.txt.
     ordinary copies and normal waits. The [XP driver comparison](../analysis/t61-remote/gta3/phase9/xp-rendering.md)
     identifies a separate Direct3D display issue. Trace CPU locks and
     page ownership before bypassing any DirectDraw shadow transfers.
+  - Build 3135, [automatic GPU clocks](CLOCKS.md): core 400 and memory 600 MHz
+    while a process owns the GPU channel, the BIOS clocks otherwise.
 
 ### NEXT: (a) real present for the nouveau screen (wgl_present is a stub guard, so a
 drawn frame never reaches the display) - read the GPU color buffer back via the shim
