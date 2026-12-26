@@ -25,7 +25,7 @@ REGEDIT4
 "A3D Support"=dword:00000000
 "EngineModeWindowed"=dword:00000000
 "CPUMHZ"=dword:00000000
-"Key"="2780520308703"
+"Key"="REMOVED"
 "User Token 2"=""
 "User Token 3"=""
 "EngineMode"=dword:00000004
